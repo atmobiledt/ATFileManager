@@ -230,7 +230,7 @@ enum AT3105CompatiblePackageCodec {
         return envelope
     }
 
-    private static func validate(_ project: AT3105PatchProject) throws {
+    static func validate(_ project: AT3105PatchProject) throws {
         let name = project.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let author = project.author.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.utf8.count <= 120,
