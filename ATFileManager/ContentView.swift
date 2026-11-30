@@ -366,6 +366,19 @@ struct DiscoveredAppGroup: Identifiable {
     let identifier: String
     let containerURL: URL
     var id: String { identifier }
+
+    var sourceLabel: String {
+        if identifier == "group.com.rileytestut.AltStore" || identifier.hasPrefix("group.com.rileytestut.AltStore.") {
+            return "AltStore Classic shared group"
+        }
+        if identifier == "group.com.SideStore.SideStore" || identifier.hasPrefix("group.com.SideStore.SideStore.") {
+            return "SideStore shared group"
+        }
+        if identifier == "group.com.atmobiledt.ATFileManager" {
+            return "ATFileManager private group"
+        }
+        return "Other authorized App Group"
+    }
 }
 
 @MainActor
@@ -401,6 +414,8 @@ final class AppGroupScanner: ObservableObject {
             notes.append("Chưa cấu hình App Group Identifier cho ứng dụng.")
             notes.append("App Group chỉ hoạt động khi cùng identifier được cấp entitlement cho ứng dụng này và ứng dụng đối tác.")
         } else {
+            notes.append("AltStore Classic và SideStore được kiểm tra độc lập theo identifier có trong cấu hình đã ký.")
+            notes.append("Tên nền tảng chỉ phân loại identifier; quyền truy cập chỉ được xác nhận khi iOS trả về container.")
             for identifier in identifiers {
                 guard identifier.hasPrefix("group."), !identifier.contains(" ") else {
                     notes.append("\(identifier): định dạng identifier không hợp lệ.")
@@ -464,8 +479,9 @@ struct AppGroupExplorerView: View {
                                 AppGroupContainerView(group: group)
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(group.identifier).font(.subheadline.weight(.semibold))
-                                    Text(group.containerURL.path).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                    Text(group.sourceLabel).font(.subheadline.weight(.semibold))
+                                    Text(group.identifier).font(.caption).foregroundStyle(.secondary)
+                                    Text(group.containerURL.path).font(.caption2).foregroundStyle(.tertiary).lineLimit(2)
                                 }
                             }
                         }
