@@ -1278,3 +1278,294 @@ struct AdvancedWorkspaceView: View {
         return candidate
     }
 }
+
+
+private struct ATPatchManifest: Decodable {
+    let schemaVersion: Int
+    let name: String
+    let operations: [ATPatchOperation]
+}
+private struct ATPatchOperation: Decodable {
+    let action: String
+    let path: String
+    let contentBase64: String?
+}
+private struct ATPatchSnapshot: Codable {
+    let path: String
+    let existed: Bool
+    let contentBase64: String?
+}
+private struct ATPatchBackup: Codable {
+    let schemaVersion: Int
+    let patchName: String
+    let createdAt: Date
+    let targetKind: String
+    let targetRootPath: String
+    let snapshots: [ATPatchSnapshot]
+}
+
+private enum ATPatchError: LocalizedError {
+    case invalidManifest(String), unsafePath(String), unsupportedObject(String), invalidPayload(String), targetUnavailable
+    var errorDescription: String? {
+        switch self {
+        case .invalidManifest(let reason): return "Patch manifest không hợp lệ: \(reason)"
+        case .unsafePath(let path): return "Đường dẫn không an toàn: \(path)"
+        case .unsupportedObject(let path): return "Không hỗ trợ thư mục hoặc symbolic link: \(path)"
+        case .invalidPayload(let path): return "Payload không hợp lệ hoặc vượt giới hạn: \(path)"
+        case .targetUnavailable: return "Vùng đích không còn khả dụng hoặc đã thay đổi."
+        }
+    }
+}
+
+private enum ATPatchEngine {
+    static func apply(manifestURL: URL, targetRoot: URL, targetKind: String, backupDirectory: URL) throws -> URL {
+        let access = manifestURL.startAccessingSecurityScopedResource()
+        defer { if access { manifestURL.stopAccessingSecurityScopedResource() } }
+        let manifestData = try Data(contentsOf: manifestURL)
+        guard manifestData.count <= 20 * 1024 * 1024,
+              let manifest = try? JSONDecoder().decode(ATPatchManifest.self, from: manifestData),
+              manifest.schemaVersion == 1,
+              !manifest.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !manifest.operations.isEmpty, manifest.operations.count <= 500 else {
+            throw ATPatchError.invalidManifest("Cần schemaVersion=1, name và 1–500 operations; tối đa 20 MB.")
+        }
+        guard FileManager.default.fileExists(atPath: targetRoot.path) else { throw ATPatchError.targetUnavailable }
+
+        var snapshots: [ATPatchSnapshot] = []
+        var seen = Set<String>()
+        do {
+            for operation in manifest.operations {
+                let target = try safeTarget(operation.path, under: targetRoot)
+                guard seen.insert(operation.path).inserted else {
+                    throw ATPatchError.invalidManifest("Đường dẫn trùng lặp: \(operation.path)")
+                }
+                try rejectSymlinkAncestors(of: target, under: targetRoot)
+                let exists = FileManager.default.fileExists(atPath: target.path)
+                if exists {
+                    let values = try target.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard values.isDirectory != true, values.isSymbolicLink != true else {
+                        throw ATPatchError.unsupportedObject(operation.path)
+                    }
+                    let data = try Data(contentsOf: target)
+                    guard data.count <= 20 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
+                    snapshots.append(ATPatchSnapshot(path: operation.path, existed: true, contentBase64: data.base64EncodedString()))
+                } else {
+                    snapshots.append(ATPatchSnapshot(path: operation.path, existed: false, contentBase64: nil))
+                }
+                try execute(operation, at: target)
+            }
+
+            try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+            let backup = ATPatchBackup(schemaVersion: 1, patchName: manifest.name, createdAt: Date(),
+                                       targetKind: targetKind, targetRootPath: targetRoot.standardizedFileURL.path,
+                                       snapshots: snapshots)
+            let backupURL = backupDirectory.appendingPathComponent("patch-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json")
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(backup).write(to: backupURL, options: .atomic)
+            return backupURL
+        } catch {
+            restore(snapshots, under: targetRoot)
+            throw error
+        }
+    }
+
+    static func rollbackLatest(in backupDirectory: URL, targetRoot: URL, targetKind: String) throws -> String {
+        let files = (try? FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        guard let latest = files.filter({ $0.pathExtension.lowercased() == "json" }).sorted(by: {
+            ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >
+            ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+        }).first else { throw ATPatchError.invalidManifest("Chưa có snapshot để khôi phục.") }
+        let backup = try JSONDecoder().decode(ATPatchBackup.self, from: Data(contentsOf: latest))
+        guard backup.schemaVersion == 1, backup.targetKind == targetKind,
+              backup.targetRootPath == targetRoot.standardizedFileURL.path else { throw ATPatchError.targetUnavailable }
+        restore(backup.snapshots, under: targetRoot)
+        try FileManager.default.removeItem(at: latest)
+        return backup.patchName
+    }
+
+    private static func safeTarget(_ relativePath: String, under root: URL) throws -> URL {
+        guard !relativePath.isEmpty, relativePath.utf8.count <= 1024,
+              !relativePath.hasPrefix("/"), !relativePath.contains("\\"),
+              !relativePath.contains("\0") else { throw ATPatchError.unsafePath(relativePath) }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.isEmpty, components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw ATPatchError.unsafePath(relativePath)
+        }
+        let target = components.reduce(root) { $0.appendingPathComponent(String($1)) }.standardizedFileURL
+        let prefix = root.standardizedFileURL.path + "/"
+        guard target.path.hasPrefix(prefix) else { throw ATPatchError.unsafePath(relativePath) }
+        return target
+    }
+
+    private static func rejectSymlinkAncestors(of target: URL, under root: URL) throws {
+        var current = root.standardizedFileURL
+        let relative = target.path.replacingOccurrences(of: root.standardizedFileURL.path + "/", with: "")
+        for component in relative.split(separator: "/") {
+            current.appendPathComponent(String(component))
+            if FileManager.default.fileExists(atPath: current.path) {
+                let values = try current.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if values.isSymbolicLink == true { throw ATPatchError.unsupportedObject(current.path) }
+            }
+        }
+    }
+
+    private static func execute(_ operation: ATPatchOperation, at target: URL) throws {
+        let manager = FileManager.default
+        switch operation.action {
+        case "write", "replace":
+            guard let encoded = operation.contentBase64, let data = Data(base64Encoded: encoded),
+                  data.count <= 20 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: target, options: .atomic)
+        case "delete":
+            if manager.fileExists(atPath: target.path) { try manager.removeItem(at: target) }
+        case "mergeJSON", "mergePlist":
+            guard let encoded = operation.contentBase64, let patchData = Data(base64Encoded: encoded),
+                  patchData.count <= 5 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
+            let existingData = (try? Data(contentsOf: target)) ?? Data("{}".utf8)
+            let baseObject: Any
+            let patchObject: Any
+            if operation.action == "mergeJSON" {
+                baseObject = try JSONSerialization.jsonObject(with: existingData)
+                patchObject = try JSONSerialization.jsonObject(with: patchData)
+            } else {
+                baseObject = try PropertyListSerialization.propertyList(from: existingData, options: [], format: nil)
+                patchObject = try PropertyListSerialization.propertyList(from: patchData, options: [], format: nil)
+            }
+            guard let base = baseObject as? [String: Any], let patch = patchObject as? [String: Any] else {
+                throw ATPatchError.invalidPayload(operation.path)
+            }
+            let merged = merge(base, with: patch)
+            let output: Data
+            if operation.action == "mergeJSON" {
+                output = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+            } else {
+                output = try PropertyListSerialization.data(fromPropertyList: merged, format: .xml, options: 0)
+            }
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try output.write(to: target, options: .atomic)
+        default:
+            throw ATPatchError.invalidManifest("Action không hỗ trợ: \(operation.action)")
+        }
+    }
+
+    private static func merge(_ base: [String: Any], with patch: [String: Any]) -> [String: Any] {
+        var result = base
+        for (key, value) in patch {
+            if let incoming = value as? [String: Any], let current = result[key] as? [String: Any] {
+                result[key] = merge(current, with: incoming)
+            } else { result[key] = value }
+        }
+        return result
+    }
+
+    private static func restore(_ snapshots: [ATPatchSnapshot], under root: URL) {
+        for snapshot in snapshots.reversed() {
+            guard let target = try? safeTarget(snapshot.path, under: root) else { continue }
+            if snapshot.existed, let encoded = snapshot.contentBase64, let data = Data(base64Encoded: encoded) {
+                try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: target, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: target)
+            }
+        }
+    }
+}
+
+struct PatchEngineView: View {
+    @State private var manifestURL: URL?
+    @State private var importing = false
+    @State private var confirmingApply = false
+    @State private var confirmingRollback = false
+    @State private var targetKind = "Documents"
+    @State private var message: String?
+    @State private var lastBackup: String?
+    private let groupID = "group.com.atmobiledt.ATFileManager"
+    private var targetRoot: URL? {
+        targetKind == "Documents"
+            ? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            : FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+    }
+    private var backupDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("PatchBackups", isDirectory: true)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Label("Patch Engine", systemImage: "wrench.and.screwdriver.fill").font(.headline)
+                Text("Áp dụng gói JSON có kiểm soát lên Documents hoặc App Group được cấp entitlement. Mỗi lần chạy tạo snapshot để rollback.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Gói patch") {
+                Button { importing = true } label: { Label("Chọn manifest JSON", systemImage: "doc.badge.plus") }
+                if let manifestURL { LabeledContent("Đã chọn", value: manifestURL.lastPathComponent) }
+                Text("Schema v1; hỗ trợ write, replace, delete, mergeJSON và mergePlist. Nội dung được nhúng dưới dạng Base64.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Section("Vùng đích") {
+                Picker("Áp dụng vào", selection: $targetKind) {
+                    Text("Documents").tag("Documents")
+                    Text("App Group").tag("App Group")
+                }
+                if targetKind == "App Group" && targetRoot == nil {
+                    Label("App Group chưa được iOS cấp cho ứng dụng.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).font(.caption)
+                }
+                Text(targetRoot?.path ?? "Không khả dụng").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Section("Thực thi") {
+                Button { confirmingApply = true } label: { Label("Kiểm tra và áp dụng patch", systemImage: "play.fill") }
+                    .disabled(manifestURL == nil || targetRoot == nil)
+                Button(role: .destructive) { confirmingRollback = true } label: {
+                    Label("Rollback bản gần nhất", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!FileManager.default.fileExists(atPath: backupDirectory.path))
+                if let lastBackup { Text("Backup gần nhất: \(lastBackup)").font(.caption).foregroundStyle(.secondary) }
+            }
+            Section("Giới hạn") {
+                Text("Không có quyền truy cập workspace của ứng dụng khác. Không hỗ trợ kernel exploit, sandbox escape, symlink traversal hoặc ghi ngoài vùng đích.")
+                Text("App Group cần được cấp cho cả ứng dụng và đối tác trong provisioning profile cùng Team ID.")
+            }
+        }
+        .navigationTitle("Patch Engine")
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls): manifestURL = urls.first
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Áp dụng patch vào \(targetKind)?", isPresented: $confirmingApply, titleVisibility: .visible) {
+            Button("Áp dụng và tạo backup") { applyPatch() }
+            Button("Hủy", role: .cancel) {}
+        } message: { Text("Các tệp đích có thể được tạo, thay thế, hợp nhất hoặc xóa. Có thể rollback bằng snapshot vừa tạo.") }
+        .confirmationDialog("Khôi phục snapshot gần nhất?", isPresented: $confirmingRollback, titleVisibility: .visible) {
+            Button("Rollback", role: .destructive) { rollback() }
+            Button("Hủy", role: .cancel) {}
+        } message: { Text("Chỉ khôi phục nếu chọn đúng vùng đích đã dùng khi áp dụng patch.") }
+        .alert("Patch Engine", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("Đóng", role: .cancel) { message = nil }
+        } message: { Text(message ?? "") }
+    }
+
+    private func applyPatch() {
+        guard let manifestURL, let targetRoot else { message = "Không có vùng đích khả dụng."; return }
+        do {
+            let backup = try ATPatchEngine.apply(manifestURL: manifestURL, targetRoot: targetRoot,
+                                                 targetKind: targetKind, backupDirectory: backupDirectory)
+            lastBackup = backup.lastPathComponent
+            message = "Đã áp dụng patch thành công. Snapshot: \(backup.lastPathComponent)"
+        } catch {
+            message = "Patch thất bại; engine đã rollback các thay đổi có snapshot.\n\(error.localizedDescription)"
+        }
+    }
+
+    private func rollback() {
+        guard let targetRoot else { message = "Không có vùng đích khả dụng."; return }
+        do {
+            let name = try ATPatchEngine.rollbackLatest(in: backupDirectory, targetRoot: targetRoot, targetKind: targetKind)
+            message = "Đã rollback patch: \(name)"
+        } catch { message = error.localizedDescription }
+    }
+}
