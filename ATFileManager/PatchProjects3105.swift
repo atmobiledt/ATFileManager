@@ -767,7 +767,7 @@ private struct AT3105WorkspaceFileEditor: View {
                         Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity).padding()
                 } else {
-                    if isEditable { TextEditor(text: $contents).font(.system(.body, design: .monospaced)) } else { ContentUnavailableView("Tệp nhị phân", systemImage: "doc", description: Text("Trình soạn thảo văn bản không ghi đè tệp nhị phân.")) }
+                    if isEditable { TextEditor(text: $contents).font(.system(.body, design: .monospaced)) } else { VStack(spacing: 8) { Image(systemName: "doc").font(.largeTitle).foregroundStyle(.secondary); Text("Tệp nhị phân").font(.headline); Text("Trình soạn thảo văn bản không ghi đè tệp nhị phân.").font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity).padding() }
                 }
             }
             .navigationTitle(url.lastPathComponent)
