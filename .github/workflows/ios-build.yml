@@ -62,6 +62,9 @@ jobs:
           ditto "$GITHUB_WORKSPACE/ATFileManager" "$RUNNER_TEMP/source/ATFileManager"
           ditto "$GITHUB_WORKSPACE/ATFileManager.xcodeproj" "$RUNNER_TEMP/source/ATFileManager.xcodeproj"
           ditto "$GITHUB_WORKSPACE/README.md" "$RUNNER_TEMP/source/README.md"
+          ditto "$GITHUB_WORKSPACE/LICENSE" "$RUNNER_TEMP/source/LICENSE"
+          ditto "$GITHUB_WORKSPACE/THIRD_PARTY_NOTICES.md" "$RUNNER_TEMP/source/THIRD_PARTY_NOTICES.md"
+          ditto "$GITHUB_WORKSPACE/docs" "$RUNNER_TEMP/source/docs"
           (cd "$RUNNER_TEMP/source" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/ATFileManager-source.zip" .)
           unzip -t ATFileManager-source.zip
 
