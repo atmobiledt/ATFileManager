@@ -11,19 +11,21 @@ Không lưu UUID container vì giá trị đó có thể thay đổi theo lần 
 
 ## Cấu trúc workspace
 
-Workspace nằm trong Documents riêng của ATFileManager:
+Workspace nằm trong Documents riêng của ATFileManager; package library được lưu tách biệt trong Application Support:
 
 ```text
 Documents/
 └── Patches/
-    ├── .Library/
-    │   └── <project-id>.3105
     └── <project-name>/
         ├── .3105-project.plist
         ├── com.example.app/
         │   └── Library/Preferences/config.plist
         └── group.com.example.shared/
             └── Library/config.json
+
+Application Support/
+└── PatchProjects/
+    └── <project-id>.3105
 ```
 
 Mỗi thư mục con trực tiếp dưới workspace là Bundle ID hoặc App Group ID (nhận biết bằng tiền tố `group.`). Các file phía dưới được ánh xạ bằng đường dẫn tương đối.
