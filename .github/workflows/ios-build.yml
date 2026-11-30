@@ -2,7 +2,7 @@ name: iOS Build (unsigned IPA)
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   workflow_dispatch:
 
 permissions:
@@ -15,13 +15,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate source and project
+      - name: Validate source, project and capabilities
         run: |
+          set -euo pipefail
           test -f ATFileManager.xcodeproj/project.pbxproj
           test -f ATFileManager/ContentView.swift
           test -f ATFileManager/ATFileManagerApp.swift
+          test -f ATFileManager/ATFileManager.entitlements
           xcrun swiftc -frontend -parse ATFileManager/ContentView.swift ATFileManager/ATFileManagerApp.swift
           plutil -lint ATFileManager/Info.plist
+          plutil -lint ATFileManager/ATFileManager.entitlements
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' ATFileManager/ATFileManager.entitlements | grep -Fx 'group.com.atmobiledt.ATFileManager'
+          /usr/libexec/PlistBuddy -c 'Print :ATAppGroupIdentifiers:0' ATFileManager/Info.plist | grep -Fx 'group.com.atmobiledt.ATFileManager'
           xcodebuild -version
           xcodebuild -showsdks
           xcodebuild -list -project ATFileManager.xcodeproj
@@ -41,20 +46,22 @@ jobs:
             CODE_SIGNING_IDENTITY="" \
             build | tee "$RUNNER_TEMP/xcodebuild.log"
 
-      - name: Package unsigned IPA
+      - name: Package and verify unsigned IPA
         run: |
+          set -euo pipefail
           APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/ATFileManager.app"
           test -d "$APP_PATH"
           EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")
           test -n "$EXECUTABLE"
           test -f "$APP_PATH/$EXECUTABLE"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")" = "com.atmobiledt.ATFileManager"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")" = "1.4.0"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           ditto "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/ATFileManager.app"
           (cd "$RUNNER_TEMP/ipa" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/ATFileManager-unsigned.ipa" Payload)
           unzip -t ATFileManager-unsigned.ipa
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/ipa/Payload/ATFileManager.app/Info.plist"
 
       - name: Package source ZIP
         run: |
