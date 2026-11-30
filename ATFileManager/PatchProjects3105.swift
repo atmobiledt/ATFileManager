@@ -567,7 +567,7 @@ private struct AT3105WorkspaceFileEditor: View {
                             try contents.data(using: .utf8)?.write(to: url, options: .atomic)
                             refresh()
                             dismiss()
-                        } catch { error = error.localizedDescription }
+                        } catch let caughtError { error = caughtError.localizedDescription }
                     }.disabled(url.hasDirectoryPath)
                 }
             }
