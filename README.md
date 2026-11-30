@@ -1,19 +1,42 @@
 # AT File Manager
 
-Ứng dụng SwiftUI quản lý tệp trong vùng Documents riêng trên iOS.
+ATFileManager là ứng dụng SwiftUI quản lý tệp iOS theo mô hình Advanced Hybrid / Authorized Storage.
 
-## Chức năng
-- Nhập nhiều tệp/thư mục từ ứng dụng Files.
-- Tạo thư mục, duyệt thư mục con và tìm kiếm theo tên.
-- Đổi tên, xóa có xác nhận và chia sẻ tệp.
+## Tính năng
+
+- Duyệt, nhập nhiều tệp, tạo thư mục, tìm kiếm, đổi tên, xóa có xác nhận và chia sẻ.
 - Xem trước PLIST, JSON, TXT, Markdown, CSV và LOG.
-- Giữ nguyên tệp gốc khi nhập; tự đổi tên nếu bị trùng.
+- Phân tích dung lượng Documents và các thư mục Files do người dùng chọn.
+- App Group Explorer chỉ kiểm tra identifier được khai báo trong ứng dụng và container mà iOS thực sự cấp.
+- System Inspector hiển thị thông tin thiết bị/iOS và chẩn đoán môi trường.
+- Certificate Center: nhập .p12 / .pfx, xác thực danh tính cùng private key bằng Security framework, lưu payload mã hóa và mật khẩu trong Keychain với WhenUnlockedThisDeviceOnly.
+- Tự phát hiện handoff chứng chỉ được xuất từ AltStore Classic qua App Group dùng chung; mật khẩu một lần được điền sẵn nhưng người dùng vẫn xác nhận trước khi nhập.
+- Manual fallback: chọn P12 từ Files hoặc mở tệp P12 qua iOS document handoff.
+- Provisioning Profile Inspector: đọc Name, UUID, Team ID, hạn dùng và App Groups từ .mobileprovision.
+- IPA handoff: chọn IPA và chia sẻ qua iOS Share Sheet sang AltStore/SideStore.
 
-## Build
-Mở `ATFileManager.xcodeproj` bằng Xcode, chọn scheme `ATFileManager`, sau đó build cho iOS.
-Bundle ID: `com.atmobiledt.ATFileManager` (được giữ nguyên).
+## Định danh và cấu hình
 
-Workflow GitHub Actions tạo IPA unsigned. IPA cần được AltStore/Sideloadly ký bằng Apple ID trước khi cài đặt.
+- Bundle ID: com.atmobiledt.ATFileManager (giữ nguyên).
+- Version: 1.4.0 (build 6).
+- Minimum iOS: 16.0.
+- App Group dùng chung với fork AltStore Classic: group.com.atmobiledt.ATFileManager.
 
-## Giới hạn iOS
-Ứng dụng chỉ quản lý dữ liệu được người dùng nhập vào vùng Documents riêng; không truy cập container riêng của ứng dụng khác, không bỏ qua Activation Lock và không giả mạo pairing record.
+Yêu cầu cho handoff tự động: đăng ký App Group group.com.atmobiledt.ATFileManager trong Apple Developer account và cấp cùng identifier đó cho App ID của ATFileManager và App ID của AltStore fork. Hai ứng dụng phải được ký bằng cùng Team ID, và provisioning profile của cả hai phải chứa App Group này. Nếu thiếu quyền hoặc khác Team ID, iOS không cấp shared container; hãy dùng luồng chia sẻ P12 thủ công.
+
+## Build và kiểm tra
+
+Mở ATFileManager.xcodeproj, chọn scheme ATFileManager, build cho iOS. GitHub Actions đã xác nhận:
+- Build iOS Simulator thành công.
+- Archive iOS unsigned thành công.
+- Đóng gói IPA và kiểm tra ZIP thành công.
+- Bundle ID trong IPA khớp com.atmobiledt.ATFileManager.
+
+Artifact hiện tại là unsigned IPA. Cần ký bằng provisioning profile hợp lệ trước khi cài trên iPhone.
+
+## Giới hạn bảo mật iOS
+
+- iOS không cung cấp API công khai để liệt kê toàn bộ sandbox riêng của mọi ứng dụng hoặc đọc Keychain riêng của AltStore.
+- ATFileManager chỉ truy cập Documents riêng, vị trí Files do người dùng chọn và App Group được cấp trong entitlement/provisioning profile.
+- Nhập chứng chỉ không tự cấp entitlement, không tự ký/cài ứng dụng và không điều khiển AltStore. AltStore vẫn chịu trách nhiệm ký và cài IPA.
+- Không khai thác sandbox, không nâng quyền root, không bỏ qua Activation Lock và không giả mạo pairing record.
