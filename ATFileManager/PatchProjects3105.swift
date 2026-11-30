@@ -288,8 +288,17 @@ final class AT3105PatchProjectStore: ObservableObject {
         try? FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
         let urls = (try? FileManager.default.contentsOfDirectory(at: libraryURL, includingPropertiesForKeys: nil)) ?? []
         projects = urls.filter { ["3105", "atpatch"].contains($0.pathExtension.lowercased()) }.compactMap { url in
-            guard let data = try? Data(contentsOf: url), let project = try? AT3105PatchWorkspace.decodePackage(data) else { return nil }
-            return project
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            if data.starts(with: Data("3105PATCH\\0".utf8)) {
+                guard let summary = try? AT3105CompatiblePackageCodec.inspect(data) else { return nil }
+                if summary.isPasswordProtected {
+                    guard let key = AT3105ContentKeyStore.load(packageID: summary.packageID),
+                          let decoded = try? AT3105CompatiblePackageCodec.decode(data, contentKey: key) else { return nil }
+                    return decoded.project
+                }
+                return (try? AT3105CompatiblePackageCodec.decode(data, password: nil))?.project
+            }
+            return try? AT3105PatchWorkspace.decodePackage(data)
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -323,26 +332,26 @@ final class AT3105PatchProjectStore: ObservableObject {
                 needsImportPassword = true
                 return
             }
-            let imported = try AT3105PatchWorkspace.decodePackage(data)
-            installImportedProject(imported)
+            let imported = try AT3105CompatiblePackageCodec.decode(data, password: nil)
+            installImportedProject(imported, packageData: data)
         } catch { message = error.localizedDescription }
     }
 
     func importPackage(password: String) {
         guard let data = pendingImportData else { return }
         do {
-            let imported = try AT3105CompatiblePackageCodec.decode(data, password: password).project
+            let imported = try AT3105CompatiblePackageCodec.decode(data, password: password)
             pendingImportData = nil
             needsImportPassword = false
-            installImportedProject(imported, password: password)
+            installImportedProject(imported, packageData: data)
         } catch {
             message = "Mật khẩu không đúng hoặc package bị lỗi."
         }
     }
 
-    private func installImportedProject(_ imported: AT3105PatchProject, password: String? = nil) {
+    private func installImportedProject(_ decoded: AT3105CompatiblePackageCodec.Decoded, packageData: Data) {
         do {
-            let project = imported
+            let project = decoded.project
             guard !projects.contains(where: { $0.id == project.id }) else {
                 throw AT3105PatchProjectError.invalidPackage
             }
@@ -350,15 +359,24 @@ final class AT3105PatchProjectStore: ObservableObject {
             _ = try AT3105PatchWorkspace.createWorkspace(for: project)
             guard let libraryURL else { throw AT3105PatchProjectError.invalidPackage }
             try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
-            let data = try AT3105CompatiblePackageCodec.encode(project: project, password: password)
-            try data.write(to: libraryURL.appendingPathComponent(project.id.uuidString + ".3105"), options: .atomic)
+            let summary = try AT3105CompatiblePackageCodec.inspect(packageData)
+            if summary.isPasswordProtected {
+                try AT3105ContentKeyStore.store(decoded.contentKey, packageID: project.id)
+            }
+            try packageData.write(to: libraryURL.appendingPathComponent(project.id.uuidString + ".3105"), options: .atomic)
             reload()
             message = "Đã nhập package .3105. Workspace được tạo theo cấu trúc Bundle ID của 3105."
         } catch { message = error.localizedDescription }
     }
 
     func exportURL(for project: AT3105PatchProject) throws -> URL {
-        let data = try AT3105PatchWorkspace.packageData(for: project)
+        let packageURL = libraryURL?.appendingPathComponent(project.id.uuidString + ".3105")
+        let data: Data
+        if let packageURL, FileManager.default.fileExists(atPath: packageURL.path) {
+            data = try Data(contentsOf: packageURL)
+        } else {
+            data = try AT3105PatchWorkspace.packageData(for: project)
+        }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeFilename(project.name)).3105")
         try data.write(to: url, options: .atomic)
         return url
@@ -372,6 +390,7 @@ final class AT3105PatchProjectStore: ObservableObject {
                 let packageURL = libraryURL.appendingPathComponent(project.id.uuidString + ".3105")
                 try? FileManager.default.removeItem(at: packageURL)
             }
+            AT3105ContentKeyStore.delete(packageID: project.id)
             reload()
         } catch { message = error.localizedDescription }
     }
@@ -379,8 +398,23 @@ final class AT3105PatchProjectStore: ObservableObject {
     private func save(_ project: AT3105PatchProject) throws {
         guard let libraryURL else { throw AT3105PatchProjectError.invalidPackage }
         try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
-        let data = try AT3105PatchWorkspace.packageData(for: project)
-        try data.write(to: libraryURL.appendingPathComponent(project.id.uuidString + ".3105"), options: .atomic)
+        let packageURL = libraryURL.appendingPathComponent(project.id.uuidString + ".3105")
+        let data: Data
+        if FileManager.default.fileExists(atPath: packageURL.path) {
+            let original = try Data(contentsOf: packageURL)
+            let summary = try AT3105CompatiblePackageCodec.inspect(original)
+            if summary.isPasswordProtected {
+                guard let key = AT3105ContentKeyStore.load(packageID: project.id) else {
+                    throw AT3105PatchProjectError.invalidPackage
+                }
+                data = try AT3105CompatiblePackageCodec.update(original, project: project, contentKey: key)
+            } else {
+                data = try AT3105PatchWorkspace.packageData(for: project)
+            }
+        } else {
+            data = try AT3105PatchWorkspace.packageData(for: project)
+        }
+        try data.write(to: packageURL, options: .atomic)
         reload()
     }
 
