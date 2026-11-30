@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import Security
+import CryptoKit
 
 private extension Notification.Name {
     static let atIncomingPKCS12 = Notification.Name("ATFileManager.IncomingPKCS12")
@@ -66,9 +67,7 @@ final class FileStore: ObservableObject {
         catch { message = error.localizedDescription }
     }
     private func validName(_ raw: String) -> String? {
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"), !name.contains(":") else { return nil }
-        return name
+        return try? AT3105FileTransfer.validatedName(raw)
     }
     private func uniqueURL(_ name: String, in folder: URL) -> URL {
         let first = folder.appendingPathComponent(name)
@@ -1294,6 +1293,7 @@ private struct ATPatchSnapshot: Codable {
     let path: String
     let existed: Bool
     let contentBase64: String?
+    let appliedDigest: String?
 }
 private struct ATPatchBackup: Codable {
     let schemaVersion: Int
@@ -1341,18 +1341,24 @@ private enum ATPatchEngine {
                 }
                 try rejectSymlinkAncestors(of: target, under: targetRoot)
                 let exists = FileManager.default.fileExists(atPath: target.path)
+                var originalData: Data?
                 if exists {
                     let values = try target.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                     guard values.isDirectory != true, values.isSymbolicLink != true else {
                         throw ATPatchError.unsupportedObject(operation.path)
                     }
-                    let data = try Data(contentsOf: target)
-                    guard data.count <= 20 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
-                    snapshots.append(ATPatchSnapshot(path: operation.path, existed: true, contentBase64: data.base64EncodedString()))
-                } else {
-                    snapshots.append(ATPatchSnapshot(path: operation.path, existed: false, contentBase64: nil))
+                    originalData = try Data(contentsOf: target)
+                    guard originalData!.count <= 20 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
                 }
                 try execute(operation, at: target)
+                let appliedDigest: String?
+                if FileManager.default.fileExists(atPath: target.path) {
+                    appliedDigest = digest(try Data(contentsOf: target))
+                } else {
+                    appliedDigest = nil
+                }
+                snapshots.append(ATPatchSnapshot(path: operation.path, existed: exists,
+                    contentBase64: originalData?.base64EncodedString(), appliedDigest: appliedDigest))
             }
 
             try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
@@ -1379,6 +1385,18 @@ private enum ATPatchEngine {
         let backup = try JSONDecoder().decode(ATPatchBackup.self, from: Data(contentsOf: latest))
         guard backup.schemaVersion == 1, backup.targetKind == targetKind,
               backup.targetRootPath == targetRoot.standardizedFileURL.path else { throw ATPatchError.targetUnavailable }
+        // Refuse to overwrite edits made after patch application.
+        for snapshot in backup.snapshots {
+            let target = try safeTarget(snapshot.path, under: targetRoot)
+            let existsNow = FileManager.default.fileExists(atPath: target.path)
+            if let expected = snapshot.appliedDigest {
+                guard existsNow, digest(try Data(contentsOf: target)) == expected else {
+                    throw ATPatchError.invalidManifest("Tệp đã thay đổi sau khi áp dụng: \(snapshot.path). Không rollback để tránh mất dữ liệu.")
+                }
+            } else if existsNow {
+                throw ATPatchError.invalidManifest("Đích đã được tạo hoặc thay đổi sau khi áp dụng: \(snapshot.path). Không rollback.")
+            }
+        }
         restore(backup.snapshots, under: targetRoot)
         try FileManager.default.removeItem(at: latest)
         return backup.patchName
@@ -1448,6 +1466,10 @@ private enum ATPatchEngine {
         default:
             throw ATPatchError.invalidManifest("Action không hỗ trợ: \(operation.action)")
         }
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func merge(_ base: [String: Any], with patch: [String: Any]) -> [String: Any] {
