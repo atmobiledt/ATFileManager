@@ -18,7 +18,7 @@ Documents/
 └── Patches/
     ├── .Library/
     │   └── <project-id>.atpatch
-    └── <project-id>/
+    └── <project-name>/
         ├── settings.json
         ├── .3105-project.plist
         ├── Application/
