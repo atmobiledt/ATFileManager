@@ -932,6 +932,7 @@ private struct SigningCertificateView: View {
     @State private var profileDetails = ""
     @State private var importedIPA: URL?
     @State private var selectedPassword = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         List {
@@ -988,6 +989,7 @@ private struct SigningCertificateView: View {
         }
         .navigationTitle("Chứng chỉ")
         .onAppear(perform: checkSharedHandoff)
+        .onChange(of: scenePhase) { phase in if phase == .active { checkSharedHandoff() } }
         .onReceive(NotificationCenter.default.publisher(for: .atIncomingPKCS12)) { notification in
             guard let url = notification.object as? URL else { return }
             let ext = url.pathExtension.lowercased()
