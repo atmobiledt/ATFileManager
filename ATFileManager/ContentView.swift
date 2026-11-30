@@ -383,8 +383,11 @@ struct SigningAndAltStoreView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Section("3. Liên kết AltStore / SideStore") {
+                NavigationLink { AppGroupExplorerView() } label: {
+                    Label("Kiểm tra kết nối App Groups", systemImage: "square.stack.3d.up")
+                }
                 Label("AltStore Classic", systemImage: "arrow.up.app")
-                Text("Kiểm tra App Group đã được cấp trong mục Ứng dụng → Khám phá App Groups. Nếu được cấp, container sẽ xuất hiện ở đó.")
+                Text("Kiểm tra App Group đã được cấp bằng công cụ phía trên. Nếu được cấp, container sẽ xuất hiện trong danh sách.")
                     .font(.caption).foregroundStyle(.secondary)
                 Label("SideStore", systemImage: "arrow.up.app")
                 Text("SideStore cũng cần entitlement App Group đúng Team ID và provisioning profile tương ứng.")
