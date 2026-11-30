@@ -1378,6 +1378,8 @@ private enum ATPatchEngine {
                     originalData = try Data(contentsOf: target)
                     guard originalData!.count <= 20 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
                 }
+                snapshots.append(ATPatchSnapshot(path: operation.path, existed: exists,
+                    contentBase64: originalData?.base64EncodedString(), appliedDigest: nil))
                 try execute(operation, at: target)
                 let appliedDigest: String?
                 if FileManager.default.fileExists(atPath: target.path) {
@@ -1385,8 +1387,8 @@ private enum ATPatchEngine {
                 } else {
                     appliedDigest = nil
                 }
-                snapshots.append(ATPatchSnapshot(path: operation.path, existed: exists,
-                    contentBase64: originalData?.base64EncodedString(), appliedDigest: appliedDigest))
+                snapshots[snapshots.count - 1] = ATPatchSnapshot(path: operation.path, existed: exists,
+                    contentBase64: originalData?.base64EncodedString(), appliedDigest: appliedDigest)
             }
 
             try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
@@ -1469,14 +1471,14 @@ private enum ATPatchEngine {
         case "mergeJSON", "mergePlist":
             guard let encoded = operation.contentBase64, let patchData = Data(base64Encoded: encoded),
                   patchData.count <= 5 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
-            let existingData = (try? Data(contentsOf: target)) ?? Data("{}".utf8)
+            let targetExists = manager.fileExists(atPath: target.path)
             let baseObject: Any
             let patchObject: Any
             if operation.action == "mergeJSON" {
-                baseObject = try JSONSerialization.jsonObject(with: existingData)
+                baseObject = targetExists ? try JSONSerialization.jsonObject(with: Data(contentsOf: target)) : [String: Any]()
                 patchObject = try JSONSerialization.jsonObject(with: patchData)
             } else {
-                baseObject = try PropertyListSerialization.propertyList(from: existingData, options: [], format: nil)
+                baseObject = targetExists ? try PropertyListSerialization.propertyList(from: Data(contentsOf: target), options: [], format: nil) : [String: Any]()
                 patchObject = try PropertyListSerialization.propertyList(from: patchData, options: [], format: nil)
             }
             guard let base = baseObject as? [String: Any], let patch = patchObject as? [String: Any] else {
