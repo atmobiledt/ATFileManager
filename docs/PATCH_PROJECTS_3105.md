@@ -21,9 +21,9 @@ Documents/
     └── <project-name>/
         ├── .3105-project.plist
         ├── com.example.app/
-        │       └── Library/Preferences/config.plist
+        │   └── Library/Preferences/config.plist
         └── group.com.example.shared/
-                └── Library/config.json
+            └── Library/config.json
 ```
 
 Mỗi thư mục con trực tiếp dưới workspace là Bundle ID hoặc App Group ID (nhận biết bằng tiền tố `group.`). Các file phía dưới được ánh xạ bằng đường dẫn tương đối.
