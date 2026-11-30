@@ -1037,8 +1037,14 @@ private struct SigningCertificateView: View {
             get: { selectedFile.map(ImportFileReference.init(url:)) },
             set: { selectedFile = $0?.url }
         )) { reference in
-            CertificateImportSheet(fileURL: reference.url) { summary in
+            CertificateImportSheet(fileURL: reference.url, initialPassword: selectedPassword) { summary in
                 certificateSummary = summary
+                if reference.url.deletingLastPathComponent().lastPathComponent == "ATFileManagerHandoff" {
+                    let folder = reference.url.deletingLastPathComponent()
+                    try? FileManager.default.removeItem(at: reference.url)
+                    try? FileManager.default.removeItem(at: folder.appendingPathComponent("handoff.plist"))
+                }
+                selectedPassword = ""
                 message = "Đã xác thực và lưu chứng chỉ: \(summary)"
             }
         }
