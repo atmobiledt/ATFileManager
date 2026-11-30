@@ -111,29 +111,23 @@ enum AT3105PatchWorkspace {
                 let base = root.lastPathComponent
                 var suffix = 2
                 repeat {
-                    root = root.deletingLastPathComponent().appendingPathComponent("\\(base) (\\(suffix))", isDirectory: true)
+                    root = root.deletingLastPathComponent().appendingPathComponent("\(base) (\(suffix))", isDirectory: true)
                     suffix += 1
                 } while fileManager.fileExists(atPath: root.path)
             }
         }
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
-        for name in ["Application", "AppGroup"] {
-            try fileManager.createDirectory(at: root.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
-        }
         for identifier in project.allBundleIdentifiers {
-            let area = identifier.hasPrefix("group.") ? "AppGroup" : "Application"
-            let container = root.appendingPathComponent(area, isDirectory: true).appendingPathComponent(identifier, isDirectory: true)
+            let container = root.appendingPathComponent(identifier, isDirectory: true)
             try fileManager.createDirectory(at: container, withIntermediateDirectories: true)
         }
         for directory in project.directories {
-            let area = directory.bundleID.hasPrefix("group.") ? "AppGroup" : "Application"
-            let base = root.appendingPathComponent(area, isDirectory: true).appendingPathComponent(directory.bundleID, isDirectory: true)
+            let base = root.appendingPathComponent(directory.bundleID, isDirectory: true)
             let target = directory.relativePath.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1), isDirectory: true) }
             try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
         }
         for rule in project.rules {
-            let area = rule.bundleID.hasPrefix("group.") ? "AppGroup" : "Application"
-            let base = root.appendingPathComponent(area, isDirectory: true).appendingPathComponent(rule.bundleID, isDirectory: true)
+            let base = root.appendingPathComponent(rule.bundleID, isDirectory: true)
             let target = rule.relativePath.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1)) }
             try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try rule.replacementData.write(to: target, options: .atomic)
@@ -201,33 +195,29 @@ enum AT3105PatchWorkspace {
         var discoveredDirectories: [AT3105PatchDirectory] = []
         var bundleIDs = Set<String>()
 
-        for (folderName, isGroup) in [("Application", false), ("AppGroup", true)] {
-            let folder = root.appendingPathComponent(folderName, isDirectory: true)
-            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-            let identifiers = try fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
-            for identifierURL in identifiers {
-                let values = try identifierURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard values.isDirectory == true, values.isSymbolicLink != true else { throw AT3105PatchProjectError.unsafePath }
-                let identifier = identifierURL.lastPathComponent
-                let valid = identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
-                guard valid, (isGroup ? identifier.hasPrefix("group.") : !identifier.hasPrefix("group.")) else { throw AT3105PatchProjectError.invalidIdentifier }
-                bundleIDs.insert(identifier)
+        let rootEntries = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+        for identifierURL in rootEntries {
+            let values = try identifierURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
+            let identifier = identifierURL.lastPathComponent
+            let valid = identifier.range(of: #"^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
+            guard valid else { throw AT3105PatchProjectError.invalidIdentifier }
+            bundleIDs.insert(identifier)
 
-                guard let enumerator = fileManager.enumerator(at: identifierURL, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) else { continue }
-                for case let itemURL as URL in enumerator {
-                    let itemValues = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                    guard itemValues.isSymbolicLink != true else { throw AT3105PatchProjectError.unsafePath }
-                    let relative = String(itemURL.path.dropFirst(identifierURL.path.count + 1))
-                    try validateRelativePath(relative)
-                    if itemValues.isDirectory == true {
-                        discoveredDirectories.append(AT3105PatchDirectory(bundleID: identifier, relativePath: relative))
-                    } else {
-                        let attributes = try fileManager.attributesOfItem(atPath: itemURL.path)
-                        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
-                        guard size <= 20 * 1024 * 1024 else { throw AT3105PatchProjectError.invalidPackage }
-                        let data = try Data(contentsOf: itemURL, options: [.mappedIfSafe])
-                        discoveredRules.append(AT3105PatchRule(bundleID: identifier, relativePath: relative, replacementFilename: itemURL.lastPathComponent, replacementData: data))
-                    }
+            guard let enumerator = fileManager.enumerator(at: identifierURL, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) else { continue }
+            for case let itemURL as URL in enumerator {
+                let itemValues = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard itemValues.isSymbolicLink != true else { throw AT3105PatchProjectError.unsafePath }
+                let relative = String(itemURL.path.dropFirst(identifierURL.path.count + 1))
+                try validateRelativePath(relative)
+                if itemValues.isDirectory == true {
+                    discoveredDirectories.append(AT3105PatchDirectory(bundleID: identifier, relativePath: relative))
+                } else {
+                    let attributes = try fileManager.attributesOfItem(atPath: itemURL.path)
+                    let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+                    guard size <= 20 * 1024 * 1024 else { throw AT3105PatchProjectError.invalidPackage }
+                    let data = try Data(contentsOf: itemURL, options: [.mappedIfSafe])
+                    discoveredRules.append(AT3105PatchRule(bundleID: identifier, relativePath: relative, replacementFilename: itemURL.lastPathComponent, replacementData: data))
                 }
             }
         }
@@ -243,17 +233,14 @@ enum AT3105PatchWorkspace {
 
     static func packageData(for project: AT3105PatchProject) throws -> Data {
         try validate(project)
-        let package = AT3105PatchPackage(format: "org.3105.patch-project", schemaVersion: 1, exportedAt: Date(), project: project)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(package)
-        guard data.count <= maxPackageBytes else { throw AT3105PatchProjectError.invalidPackage }
-        return data
+        return try AT3105CompatiblePackageCodec.encode(project: project, password: nil)
     }
 
     static func decodePackage(_ data: Data) throws -> AT3105PatchProject {
         guard data.count <= maxPackageBytes else { throw AT3105PatchProjectError.invalidPackage }
+        if data.starts(with: Data("3105PATCH\\0".utf8)) {
+            return try AT3105CompatiblePackageCodec.decode(data, password: nil).project
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         if let package = try? decoder.decode(AT3105PatchPackage.self, from: data),
@@ -387,7 +374,7 @@ struct AT3105PatchProjectsView: View {
         List {
             Section {
                 Label("Patch Project Library", systemImage: "square.stack.3d.up.fill").font(.headline)
-                Text("Mỗi patch có một project, workspace riêng, ánh xạ Bundle ID/App Group ổn định và package có thể nhập/xuất.")
+                Text("Mỗi patch có project riêng, workspace theo Bundle ID/App Group và package .3105 tương thích.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Thư viện") {
@@ -431,7 +418,7 @@ struct AT3105PatchProjectsView: View {
             TextField("Tên project", text: $projectName)
             Button("Hủy", role: .cancel) {}
             Button("Tạo") { store.create(name: projectName) }
-        } message: { Text("Tạo workspace theo cấu trúc Application và AppGroup của 3105.") }
+        } message: { Text("Tạo workspace theo thư mục Bundle ID/App Group như 3105.") }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .data], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls): if let url = urls.first { store.importPackage(from: url) }
@@ -488,8 +475,8 @@ struct AT3105PatchProjectDetailView: View {
                 LabeledContent("Payload", value: "\(project.rules.count)")
             }
             Section("Workspace 3105") {
-                LabeledContent("Application", value: "\(project.bundleIdentifiers.filter { !$0.hasPrefix("group.") }.count) Bundle IDs")
-                LabeledContent("AppGroup", value: "\(project.bundleIdentifiers.filter { $0.hasPrefix("group.") }.count) Group IDs")
+                LabeledContent("Bundle IDs", value: "\(project.bundleIdentifiers.filter { !$0.hasPrefix("group.") }.count)")
+                LabeledContent("App Groups", value: "\(project.bundleIdentifiers.filter { $0.hasPrefix("group.") }.count)")
                 Text(workspace?.path ?? "Không tìm thấy workspace").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                 Button { store.synchronize(project) } label: { Label("Đồng bộ workspace", systemImage: "arrow.triangle.2.circlepath") }
                 Button { showingWorkspace = true } label: { Label("Xem cấu trúc workspace", systemImage: "folder") }
@@ -501,7 +488,7 @@ struct AT3105PatchProjectDetailView: View {
                 } label: { Label("Xuất Patch Package", systemImage: "square.and.arrow.up") }
             }
             Section("Thông tin") {
-                Text("Cây thư mục: Application/<Bundle ID>/... và AppGroup/<Group ID>/... . UUID container không được lưu trong project. settings.json dành cho cấu hình do tác giả khai báo.")
+                Text("Cây thư mục: <Bundle ID>/... hoặc group.<identifier>/... ngay dưới workspace. UUID container không được lưu trong project.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
