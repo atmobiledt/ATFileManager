@@ -849,9 +849,18 @@ private struct CertificateImportSheet: View {
     let fileURL: URL
     let onImported: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var password = ""
+    @State private var password: String
     @State private var isProcessing = false
     @State private var errorMessage: String?
+
+    init(fileURL: URL, initialPassword: String = "", onImported: @escaping (String) -> Void) {
+        self.fileURL = fileURL
+        self.initialPassword = initialPassword
+        self.onImported = onImported
+        _password = State(initialValue: initialPassword)
+    }
+
+    private let initialPassword: String
 
     var body: some View {
         NavigationStack {
@@ -922,6 +931,7 @@ private struct SigningCertificateView: View {
     @State private var profileStatus = "Chưa nhập provisioning profile"
     @State private var profileDetails = ""
     @State private var importedIPA: URL?
+    @State private var selectedPassword = ""
 
     var body: some View {
         List {
@@ -977,6 +987,7 @@ private struct SigningCertificateView: View {
             }
         }
         .navigationTitle("Chứng chỉ")
+        .onAppear(perform: checkSharedHandoff)
         .onReceive(NotificationCenter.default.publisher(for: .atIncomingPKCS12)) { notification in
             guard let url = notification.object as? URL else { return }
             let ext = url.pathExtension.lowercased()
@@ -1039,6 +1050,21 @@ private struct SigningCertificateView: View {
         } message: {
             Text(message ?? "")
         }
+    }
+
+    private func checkSharedHandoff() {
+        guard let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.atmobiledt.ATFileManager") else { return }
+        let folder = groupURL.appendingPathComponent("ATFileManagerHandoff", isDirectory: true)
+        let manifestURL = folder.appendingPathComponent("handoff.plist")
+        guard let manifestData = try? Data(contentsOf: manifestURL),
+              let manifest = try? PropertyListSerialization.propertyList(from: manifestData, options: [], format: nil) as? [String: Any],
+              let fileName = manifest["fileName"] as? String,
+              let password = manifest["password"] as? String,
+              !fileName.contains("/"), !fileName.contains("\\\\") else { return }
+        let fileURL = folder.appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        selectedPassword = password
+        selectedFile = fileURL
     }
 
     private func inspectProfile(from url: URL) {
