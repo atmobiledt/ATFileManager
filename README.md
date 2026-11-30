@@ -1,12 +1,19 @@
 # AT File Manager
 
-Native SwiftUI iOS file manager. The source archive is `ATFileManager-source.zip`.
+Ứng dụng SwiftUI quản lý tệp trong vùng Documents riêng trên iOS.
 
-## CI build
-GitHub Actions runs on macOS 26 / Xcode and builds an unsigned iOS app using the current iOS SDK. The project deployment target remains iOS 16.0.
+## Chức năng
+- Nhập nhiều tệp/thư mục từ ứng dụng Files.
+- Tạo thư mục, duyệt thư mục con và tìm kiếm theo tên.
+- Đổi tên, xóa có xác nhận và chia sẻ tệp.
+- Xem trước PLIST, JSON, TXT, Markdown, CSV và LOG.
+- Giữ nguyên tệp gốc khi nhập; tự đổi tên nếu bị trùng.
 
-Open **Actions → iOS Build (unsigned IPA)** and run the workflow, or push to `main`. Download the `ATFileManager-iOS-unsigned` artifact for the unsigned IPA and source ZIP.
+## Build
+Mở `ATFileManager.xcodeproj` bằng Xcode, chọn scheme `ATFileManager`, sau đó build cho iOS.
+Bundle ID: `com.atmobiledt.ATFileManager` (được giữ nguyên).
 
-The IPA is unsigned; Sideloadly or AltStore must sign it with your Apple ID/provisioning before installation. No signing credentials are stored in this repository.
+Workflow GitHub Actions tạo IPA unsigned. IPA cần được AltStore/Sideloadly ký bằng Apple ID trước khi cài đặt.
 
-The app manages files explicitly imported into its own Documents sandbox and does not access other apps' private containers or bypass device protections.
+## Giới hạn iOS
+Ứng dụng chỉ quản lý dữ liệu được người dùng nhập vào vùng Documents riêng; không truy cập container riêng của ứng dụng khác, không bỏ qua Activation Lock và không giả mạo pairing record.

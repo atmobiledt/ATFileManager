@@ -1,0 +1,353 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ManagedFile: Identifiable, Hashable {
+    let url: URL
+    var id: String { url.standardizedFileURL.path }
+    var name: String { url.lastPathComponent }
+    var isDirectory: Bool { (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false }
+    var size: Int64 { Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+}
+
+@MainActor
+final class FileStore: ObservableObject {
+    @Published private(set) var revision = 0
+    @Published var message: String?
+    let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    private let fm = FileManager.default
+
+    func items(in folder: URL) -> [ManagedFile] {
+        _ = revision
+        let urls = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles])) ?? []
+        return urls.map(ManagedFile.init).sorted {
+            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+    func refresh() { revision &+= 1 }
+    func importFiles(_ urls: [URL], into folder: URL) {
+        var errors: [String] = []
+        for source in urls {
+            let access = source.startAccessingSecurityScopedResource()
+            defer { if access { source.stopAccessingSecurityScopedResource() } }
+            do { try fm.copyItem(at: source, to: uniqueURL(source.lastPathComponent, in: folder)) }
+            catch { errors.append("\(source.lastPathComponent): \(error.localizedDescription)") }
+        }
+        refresh()
+        if !errors.isEmpty { message = errors.joined(separator: "\n") }
+    }
+    func createFolder(_ raw: String, in folder: URL) {
+        guard let name = validName(raw) else { message = "Tên thư mục không hợp lệ."; return }
+        let url = folder.appendingPathComponent(name, isDirectory: true)
+        guard !fm.fileExists(atPath: url.path) else { message = "Tên này đã tồn tại."; return }
+        do { try fm.createDirectory(at: url, withIntermediateDirectories: false); refresh() }
+        catch { message = error.localizedDescription }
+    }
+    func rename(_ file: ManagedFile, to raw: String) {
+        guard let name = validName(raw) else { message = "Tên mới không hợp lệ."; return }
+        let target = file.url.deletingLastPathComponent().appendingPathComponent(name, isDirectory: file.isDirectory)
+        guard target.standardizedFileURL != file.url.standardizedFileURL else { return }
+        guard !fm.fileExists(atPath: target.path) else { message = "Đã tồn tại mục trùng tên."; return }
+        do { try fm.moveItem(at: file.url, to: target); refresh() }
+        catch { message = error.localizedDescription }
+    }
+    func delete(_ file: ManagedFile) {
+        do { try fm.removeItem(at: file.url); refresh() }
+        catch { message = error.localizedDescription }
+    }
+    private func validName(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"), !name.contains(":") else { return nil }
+        return name
+    }
+    private func uniqueURL(_ name: String, in folder: URL) -> URL {
+        let first = folder.appendingPathComponent(name)
+        guard fm.fileExists(atPath: first.path) else { return first }
+        let base = first.deletingPathExtension().lastPathComponent
+        let ext = first.pathExtension
+        var candidate: URL
+        repeat {
+            let suffix = String(UUID().uuidString.prefix(6))
+            candidate = folder.appendingPathComponent(ext.isEmpty ? "\(base)-\(suffix)" : "\(base)-\(suffix).\(ext)")
+        } while fm.fileExists(atPath: candidate.path)
+        return candidate
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var store = FileStore()
+    @State private var about = false
+    var body: some View {
+        NavigationStack {
+            BrowserView(folder: store.root, root: true, store: store)
+                .navigationTitle("AT File Manager")
+                .navigationBarTitleDisplayMode(.large)
+                .toolbar { ToolbarItem(placement: .topBarTrailing) {
+                    Button { about = true } label: { Image(systemName: "info.circle") }.accessibilityLabel("Giới thiệu")
+                } }
+                .sheet(isPresented: $about) { AboutView() }
+        }.tint(.indigo)
+    }
+}
+
+struct BrowserView: View {
+    let folder: URL
+    let root: Bool
+    @ObservedObject var store: FileStore
+    @State private var search = ""
+    @State private var importing = false
+    @State private var creating = false
+    @State private var folderName = ""
+    @State private var selected: ManagedFile?
+    @State private var deleting: ManagedFile?
+    @State private var confirmDelete = false
+
+    private var files: [ManagedFile] { store.items(in: folder) }
+    private var filtered: [ManagedFile] { search.isEmpty ? files : files.filter { $0.name.localizedCaseInsensitiveContains(search) } }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if root { dashboard }
+                HStack(spacing: 10) {
+                    Button { importing = true } label: {
+                        Label("Nhập tệp", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity).padding(.vertical, 13)
+                    }.buttonStyle(.borderedProminent)
+                    Button { folderName = ""; creating = true } label: {
+                        Label("Tạo thư mục", systemImage: "folder.badge.plus").frame(maxWidth: .infinity).padding(.vertical, 13)
+                    }.buttonStyle(.bordered)
+                }.font(.subheadline.weight(.semibold))
+                HStack {
+                    Text(root ? "TỆP CỦA BẠN" : "NỘI DUNG THƯ MỤC")
+                        .font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(files.count) mục").font(.caption).foregroundStyle(.secondary)
+                }
+                if filtered.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: search.isEmpty ? "tray" : "magnifyingglass")
+                            .font(.system(size: 38)).foregroundStyle(.secondary)
+                        Text(search.isEmpty ? "Chưa có tệp nào" : "Không tìm thấy kết quả").font(.headline)
+                        Text(search.isEmpty ? "Nhập tệp hoặc tạo thư mục để bắt đầu." : "Thử từ khóa khác.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 42)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                } else {
+                    LazyVStack(spacing: 9) {
+                        ForEach(filtered) { file in FileRow(file: file, store: store, open: { selected = file }, remove: {
+                            deleting = file; confirmDelete = true
+                        }) }
+                    }
+                }
+                if root {
+                    Label("Tệp được lưu trong vùng Documents riêng của ứng dụng.", systemImage: "lock.shield")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }.padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 28)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .searchable(text: $search, prompt: "Tìm tệp hoặc thư mục")
+        .toolbar { ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { folderName = ""; creating = true } label: { Image(systemName: "folder.badge.plus") }.accessibilityLabel("Tạo thư mục")
+            Button { importing = true } label: { Image(systemName: "plus") }.accessibilityLabel("Nhập tệp")
+        } }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): store.importFiles(urls, into: folder)
+            case .failure(let error): store.message = error.localizedDescription
+            }
+        }
+        .alert("Tạo thư mục mới", isPresented: $creating) {
+            TextField("Tên thư mục", text: $folderName)
+            Button("Hủy", role: .cancel) {}
+            Button("Tạo") { store.createFolder(folderName, in: folder) }
+        }
+        .confirmationDialog("Xóa mục này?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Xóa", role: .destructive) { if let deleting { store.delete(deleting) } }
+            Button("Hủy", role: .cancel) { deleting = nil }
+        } message: { Text("Thao tác này không thể hoàn tác.") }
+        .sheet(item: $selected) { file in FileDetailView(file: file, store: store) }
+        .alert("Thông báo", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
+            Button("Đóng", role: .cancel) { store.message = nil }
+        } message: { Text(store.message ?? "") }
+        .onAppear { store.refresh() }
+    }
+
+    private var dashboard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                Image(systemName: "folder.fill").font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.white).frame(width: 58, height: 58)
+                    .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 17))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Không gian tệp của bạn").font(.headline).foregroundStyle(.white)
+                    Text("Quản lý, tìm kiếm và chia sẻ dữ liệu").font(.caption).foregroundStyle(.white.opacity(0.82))
+                }
+                Spacer(minLength: 0)
+            }
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(files.count)").font(.title2.bold()).foregroundStyle(.white)
+                    Text("Mục ở thư mục gốc").font(.caption2).foregroundStyle(.white.opacity(0.8))
+                }
+                Spacer()
+                Label("Lưu trữ riêng tư", systemImage: "lock.fill").font(.caption.weight(.medium)).foregroundStyle(.white)
+            }
+        }.padding(18)
+            .background(LinearGradient(colors: [.indigo, .blue.opacity(0.82)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
+    }
+}
+
+struct FileRow: View {
+    let file: ManagedFile
+    @ObservedObject var store: FileStore
+    let open: () -> Void
+    let remove: () -> Void
+    @State private var renaming = false
+    @State private var newName = ""
+
+    var body: some View {
+        Group {
+            if file.isDirectory {
+                NavigationLink {
+                    BrowserView(folder: file.url, root: false, store: store)
+                        .navigationTitle(file.name).navigationBarTitleDisplayMode(.inline)
+                } label: { contents }
+            } else {
+                Button(action: open) { contents }.buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 13).padding(.vertical, 12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 17))
+        .contextMenu {
+            Button { newName = file.name; renaming = true } label: { Label("Đổi tên", systemImage: "pencil") }
+            if !file.isDirectory { ShareLink(item: file.url) { Label("Chia sẻ", systemImage: "square.and.arrow.up") } }
+            Button(role: .destructive, action: remove) { Label("Xóa", systemImage: "trash") }
+        }
+        .alert("Đổi tên", isPresented: $renaming) {
+            TextField("Tên mới", text: $newName)
+            Button("Hủy", role: .cancel) {}
+            Button("Lưu") { store.rename(file, to: newName) }
+        }
+    }
+    private var contents: some View {
+        HStack(spacing: 12) {
+            Image(systemName: file.isDirectory ? "folder.fill" : icon(for: file.url))
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(file.isDirectory ? Color.blue : Color.indigo)
+                .frame(width: 44, height: 44)
+                .background((file.isDirectory ? Color.blue : Color.indigo).opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(file.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                Text(file.isDirectory ? "Thư mục" : (file.url.pathExtension.isEmpty ? "Tệp" : file.url.pathExtension.uppercased()))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            if file.isDirectory { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
+            else { Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file)).font(.caption2).foregroundStyle(.tertiary) }
+        }.contentShape(Rectangle())
+    }
+}
+
+struct FileDetailView: View {
+    let file: ManagedFile
+    @ObservedObject var store: FileStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview = ""
+    @State private var newName = ""
+    @State private var renaming = false
+    @State private var error: String?
+    private var canPreview: Bool { ["plist", "json", "txt", "md", "csv", "log"].contains(file.url.pathExtension.lowercased()) }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if canPreview {
+                    ScrollView { Text(preview.isEmpty ? "Tệp rỗng hoặc không có nội dung văn bản." : preview)
+                        .font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(16) }
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "doc.text").font(.system(size: 52)).foregroundStyle(.indigo)
+                        Text(file.name).font(.headline)
+                        Text("Định dạng này được giữ nguyên. Bạn có thể chia sẻ hoặc xuất tệp.")
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding(28)
+                }
+            }
+            .navigationTitle("Chi tiết tệp").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Đóng") { dismiss() } }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { newName = file.name; renaming = true } label: { Image(systemName: "pencil") }
+                    ShareLink(item: file.url) { Image(systemName: "square.and.arrow.up") }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack {
+                    Label(file.url.pathExtension.uppercased().isEmpty ? "Tệp" : file.url.pathExtension.uppercased(), systemImage: "doc")
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
+                }.font(.caption).foregroundStyle(.secondary).padding().background(.ultraThinMaterial)
+            }
+            .onAppear(perform: loadPreview)
+            .alert("Đổi tên", isPresented: $renaming) {
+                TextField("Tên mới", text: $newName)
+                Button("Hủy", role: .cancel) {}
+                Button("Lưu") { store.rename(file, to: newName); dismiss() }
+            }
+            .alert("Không thể đọc tệp", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("Đóng", role: .cancel) {}
+            } message: { Text(error ?? "") }
+        }
+    }
+    private func loadPreview() {
+        guard canPreview else { return }
+        do {
+            let data = try Data(contentsOf: file.url)
+            switch file.url.pathExtension.lowercased() {
+            case "plist":
+                let object = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+                let xml = try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
+                preview = String(data: xml, encoding: .utf8) ?? "Không đọc được PLIST."
+            case "json":
+                let object = try JSONSerialization.jsonObject(with: data)
+                let pretty = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+                preview = String(data: pretty, encoding: .utf8) ?? "Không đọc được JSON."
+            default: preview = String(data: data, encoding: .utf8) ?? "Tệp không phải UTF-8."
+            }
+        } catch { error = error.localizedDescription }
+    }
+}
+
+struct AboutView: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("AT File Manager") {
+                    LabeledContent("Phiên bản", value: "1.1.0")
+                    LabeledContent("Yêu cầu", value: "iOS 16 trở lên")
+                    Text("Nhập, tìm kiếm, sắp xếp, đổi tên, xem trước và chia sẻ tệp trong vùng lưu trữ riêng.")
+                }
+                Section("Quyền riêng tư và giới hạn") {
+                    Text("Ứng dụng chỉ quản lý dữ liệu do bạn đưa vào vùng Documents riêng. iOS không cho phép ứng dụng tự ý truy cập vùng dữ liệu riêng của ứng dụng khác.")
+                    Text("Ứng dụng không bỏ qua Activation Lock, không lấy mật khẩu hoặc chứng thư bí mật và không giả mạo pairing record.")
+                }
+            }.navigationTitle("Giới thiệu").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
+        }
+    }
+}
+
+private func icon(for url: URL) -> String {
+    switch url.pathExtension.lowercased() {
+    case "plist": return "doc.text.magnifyingglass"
+    case "json": return "curlybraces"
+    case "jpg", "jpeg", "png", "heic", "gif": return "photo"
+    case "zip", "ipa": return "archivebox"
+    case "pdf": return "doc.richtext"
+    case "mp3", "m4a", "wav": return "waveform"
+    case "mp4", "mov": return "video"
+    default: return "doc"
+    }
+}

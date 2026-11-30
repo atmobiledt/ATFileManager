@@ -15,17 +15,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Unpack project source
+      - name: Validate source and project
         run: |
-          unzip -oq source/ATFileManager-source.zip -d "$GITHUB_WORKSPACE"
           test -f ATFileManager.xcodeproj/project.pbxproj
           test -f ATFileManager/ContentView.swift
-
-      - name: Show Xcode and validate project
-        run: |
+          test -f ATFileManager/ATFileManagerApp.swift
+          xcrun swiftc -frontend -parse ATFileManager/ContentView.swift ATFileManager/ATFileManagerApp.swift
+          plutil -lint ATFileManager/Info.plist
           xcodebuild -version
           xcodebuild -showsdks
-          plutil -lint ATFileManager/Info.plist
           xcodebuild -list -project ATFileManager.xcodeproj
 
       - name: Build unsigned iOS app
@@ -59,7 +57,6 @@ jobs:
           ditto "$GITHUB_WORKSPACE/ATFileManager" "$RUNNER_TEMP/source/ATFileManager"
           ditto "$GITHUB_WORKSPACE/ATFileManager.xcodeproj" "$RUNNER_TEMP/source/ATFileManager.xcodeproj"
           ditto "$GITHUB_WORKSPACE/README.md" "$RUNNER_TEMP/source/README.md"
-          ditto "$GITHUB_WORKSPACE/.github" "$RUNNER_TEMP/source/.github"
           (cd "$RUNNER_TEMP/source" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/ATFileManager-source.zip" .)
           unzip -t ATFileManager-source.zip
 
