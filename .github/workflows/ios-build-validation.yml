@@ -1,0 +1,65 @@
+name: iOS build validation
+
+on:
+  push:
+    branches:
+      - main
+      - feature/altstore-certificate-import
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version and validate metadata
+        run: |
+          xcodebuild -version
+          plutil -lint ATFileManager/Info.plist
+          plutil -lint ATFileManager/ATFileManager.entitlements
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' ATFileManager/Info.plist | grep -Fx 'com.atmobiledt.ATFileManager'
+          /usr/libexec/PlistBuddy -c 'Print :ATAppGroupIdentifiers:0' ATFileManager/Info.plist | grep -Fx 'group.com.atmobiledt.ATFileManager'
+
+      - name: Build iOS Simulator target
+        run: |
+          xcodebuild \
+            -project ATFileManager.xcodeproj \
+            -scheme ATFileManager \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Archive unsigned iOS app
+        run: |
+          xcodebuild \
+            -project ATFileManager.xcodeproj \
+            -scheme ATFileManager \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/ATFileManager.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Package and validate unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/ATFileManager.xcarchive/Products/Applications/ATFileManager.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && /usr/bin/zip -r "$GITHUB_WORKSPACE/ATFileManager-unsigned.ipa" Payload)
+          /usr/bin/unzip -t "$GITHUB_WORKSPACE/ATFileManager-unsigned.ipa"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/ipa/Payload/ATFileManager.app/Info.plist" | grep -Fx 'com.atmobiledt.ATFileManager'
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ATFileManager-unsigned-IPA
+          path: ATFileManager-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
