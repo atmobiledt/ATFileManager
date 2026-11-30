@@ -14,13 +14,14 @@
 ## Định danh và cấu hình
 - Bundle ID: `com.atmobiledt.ATFileManager` (giữ nguyên).
 - App Group riêng: `group.com.atmobiledt.ATFileManager`.
-- Bộ nhận diện tương thích AltStore Classic: `group.com.rileytestut.AltStore`.
-- Bộ nhận diện tương thích SideStore: `group.com.SideStore.SideStore`.
-- App Group Explorer phân loại hai nền tảng riêng biệt, nhưng chỉ mở container nếu identifier xuất hiện trong entitlement đã ký và iOS trả về URL hợp lệ.
+- App Group AltStore Classic theo Team ID ký: `group.com.rileytestut.AltStore.<TEAM_ID>`.
+- App Group SideStore theo Team ID ký: `group.com.SideStore.SideStore.<TEAM_ID>`.
+- Entitlements và Info.plist dùng biến build `$(DEVELOPMENT_TEAM)` để tạo đúng hậu tố Team ID khi build có signing team. IPA unsigned không có Team ID nên không thể xác nhận quyền shared group trước khi được ký.
+- App Group Explorer chỉ mở container nếu identifier chính xác có trong entitlement thực tế và iOS trả về URL hợp lệ.
 - Version: 1.4.0 (build 6).
 - Minimum iOS: 16.0.
 
-**Yêu cầu trước khi cài:** App Group riêng `group.com.atmobiledt.ATFileManager` phải được đăng ký và cấp trong provisioning profile. Hai identifier AltStore/SideStore là các ứng viên nhận diện, không phải quyền được cấp mặc định. Chúng chỉ hoạt động nếu bộ ký của AltStore Classic hoặc SideStore đưa đúng identifier vào entitlement đã ký và provisioning profile cho phép. Ứng dụng không tự thêm entitlement, không giả lập quyền và không thể truy cập group thuộc Team ID khác. Nếu không được cấp quyền, giao diện hiển thị trạng thái không khả dụng và các tính năng Documents/Files vẫn hoạt động.
+**Yêu cầu trước khi cài:** App Group riêng `group.com.atmobiledt.ATFileManager` phải được đăng ký và cấp trong provisioning profile. Hai App Group AltStore/SideStore phải có hậu tố Team ID của tài khoản dùng để ký IPA. Build bằng Xcode cần chọn đúng Development Team để biến `$(DEVELOPMENT_TEAM)` được thay thế. Với IPA được AltStore/SideStore ký lại, bộ ký phải giữ/cấp đúng hai identifier có hậu tố Team ID tương ứng trong entitlement của app và provisioning profile. Ứng dụng không tự thêm entitlement, không giả lập quyền và không thể truy cập group thuộc Team ID khác. Nếu không được cấp quyền, giao diện hiển thị trạng thái không khả dụng và các tính năng Documents/Files vẫn hoạt động.
 
 ## Build
 Mở `ATFileManager.xcodeproj`, chọn scheme `ATFileManager`, build cho iOS. GitHub Actions kiểm tra cú pháp Swift, plist/entitlement, build iOS và đóng gói IPA unsigned. IPA unsigned cần được ký bằng tài khoản Apple Developer/AltStore/Sideloadly trước khi cài.
