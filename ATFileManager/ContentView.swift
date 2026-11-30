@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import Security
 
 struct ManagedFile: Identifiable, Hashable {
     let url: URL
@@ -91,6 +92,8 @@ struct ContentView: View {
                 .tabItem { Label("Lưu trữ", systemImage: "chart.pie.fill") }
             NavigationStack { AppInformationView() }
                 .tabItem { Label("Ứng dụng", systemImage: "app.badge") }
+            NavigationStack { SigningCertificateView() }
+                .tabItem { Label("Chứng chỉ", systemImage: "checkmark.seal") }
             NavigationStack { SystemDiagnosticsView() }
                 .tabItem { Label("Hệ thống", systemImage: "stethoscope") }
         }
@@ -747,4 +750,235 @@ struct SystemDiagnosticsView: View {
         ["ATFileManager Diagnostics", "iOS: \(UIDevice.current.systemVersion)", "Device: \(UIDevice.current.model)",
          "Jailbreak signals: \(jailbreakSignals.joined(separator: ", "))"].joined(separator: "\n")
     }
+}
+
+
+private enum CertificateVaultError: LocalizedError {
+    case invalidContainer
+    case missingIdentity
+    case keychain(OSStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidContainer:
+            return "Tệp không phải PKCS#12 hợp lệ hoặc mật khẩu không đúng."
+        case .missingIdentity:
+            return "Không tìm thấy danh tính ký (chứng chỉ kèm khóa riêng) trong tệp."
+        case .keychain(let status):
+            return "Không thể lưu chứng chỉ vào Keychain (mã lỗi \(status))."
+        }
+    }
+}
+
+private enum CertificateVault {
+    private static let service = "com.atmobiledt.ATFileManager.signing-certificate"
+    private static let account = "active-identity"
+
+    static func validateAndSave(_ p12: Data, password: String) throws -> String {
+        let options = [kSecImportExportPassphrase as String: password]
+        var importedItems: CFArray?
+        let status = SecPKCS12Import(p12 as CFData, options as CFDictionary, &importedItems)
+        guard status == errSecSuccess,
+              let items = importedItems as? [[String: Any]],
+              let first = items.first else {
+            throw CertificateVaultError.invalidContainer
+        }
+        guard let identity = first[kSecImportItemIdentity as String] as? SecIdentity else {
+            throw CertificateVaultError.missingIdentity
+        }
+        var certificate: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+              let certificate else {
+            throw CertificateVaultError.missingIdentity
+        }
+        let summary = SecCertificateCopySubjectSummary(certificate) as String? ?? "Chứng chỉ không có tên hiển thị"
+
+        // Store the encrypted PKCS#12 payload and its passphrase together in Keychain.
+        // No certificate bytes or passphrase are written to Documents, logs, or UserDefaults.
+        let payload: [String: Any] = ["p12": p12, "password": password]
+        let protectedData = try PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let update: [String: Any] = [
+            kSecValueData as String: protectedData,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if updateStatus == errSecItemNotFound {
+            var add = query
+            update.forEach { add[$0.key] = $0.value }
+            let addStatus = SecItemAdd(add as CFDictionary, nil)
+            guard addStatus == errSecSuccess else { throw CertificateVaultError.keychain(addStatus) }
+        } else if updateStatus != errSecSuccess {
+            throw CertificateVaultError.keychain(updateStatus)
+        }
+        return summary
+    }
+
+    static var containsCertificate: Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: false,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+private struct CertificateImportSheet: View {
+    let fileURL: URL
+    let onImported: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var isProcessing = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Tệp chứng chỉ") {
+                    Label(fileURL.lastPathComponent, systemImage: "doc.badge.gearshape")
+                        .lineLimit(2)
+                    Text("Chỉ chấp nhận danh tính PKCS#12 (.p12 hoặc .pfx) có khóa riêng.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Mật khẩu tệp P12") {
+                    SecureField("Nhập mật khẩu do AltStore cung cấp", text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Section {
+                    Label("Sau khi xác thực, dữ liệu P12 và mật khẩu được lưu trong Keychain của ATFileManager, chỉ truy cập khi thiết bị đã mở khóa.", systemImage: "lock.shield")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Không gửi chứng chỉ lên máy chủ và không lưu bản sao trong Documents.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Nhập chứng chỉ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isProcessing ? "Đang xác thực…" : "Xác thực & lưu") { importCertificate() }
+                        .disabled(isProcessing)
+                }
+            }
+            .alert("Không thể nhập chứng chỉ", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("Đóng", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
+    }
+
+    private func importCertificate() {
+        isProcessing = true
+        defer { isProcessing = false }
+        let access = fileURL.startAccessingSecurityScopedResource()
+        defer { if access { fileURL.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let summary = try CertificateVault.validateAndSave(data, password: password)
+            onImported(summary)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct SigningCertificateView: View {
+    @State private var showingImporter = false
+    @State private var selectedFile: URL?
+    @State private var certificateSummary: String?
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 34)).foregroundStyle(.indigo)
+                    Text("Chứng chỉ ký ứng dụng").font(.headline)
+                    Text("Nhận tệp P12 do AltStore tùy chỉnh xuất ra, xác thực danh tính ký và lưu an toàn trên thiết bị.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }.padding(.vertical, 8)
+            }
+            Section("Nhập từ AltStore") {
+                Button {
+                    showingImporter = true
+                } label: {
+                    Label("Nhập chứng chỉ từ AltStore", systemImage: "square.and.arrow.down.on.square")
+                }
+                if let certificateSummary {
+                    LabeledContent("Chủ thể", value: certificateSummary)
+                    Label("Đã lưu trong Keychain", systemImage: "checkmark.shield.fill")
+                        .foregroundStyle(.green)
+                } else if CertificateVault.containsCertificate {
+                    Label("Đã có chứng chỉ được lưu trong Keychain", systemImage: "checkmark.shield")
+                        .foregroundStyle(.green)
+                } else {
+                    Text("Chưa nhập chứng chỉ nào.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("Cách sử dụng") {
+                Text("1. Trong AltStore tùy chỉnh, chọn xuất chứng chỉ và xác nhận thao tác.")
+                Text("2. Lưu tệp .p12 vào Files hoặc chia sẻ sang ATFileManager.")
+                Text("3. Chọn tệp tại đây và nhập mật khẩu P12.")
+                Text("4. ATFileManager xác thực chứng chỉ cùng khóa riêng trước khi lưu.")
+            }
+            Section("Giới hạn bảo mật iOS") {
+                Text("ATFileManager không thể đọc trực tiếp Keychain riêng của AltStore. Việc chuyển chứng chỉ cần thao tác chia sẻ tệp có chủ đích của người dùng.")
+                Text("Chứng chỉ được lưu trong Keychain riêng của ATFileManager; thao tác này không cấp quyền đọc sandbox của ứng dụng khác và chưa tự động ký ứng dụng.")
+            }
+        }
+        .navigationTitle("Chứng chỉ")
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let ext = url.pathExtension.lowercased()
+                guard ext == "p12" || ext == "pfx" else {
+                    message = "Hãy chọn tệp .p12 hoặc .pfx do AltStore xuất."
+                    return
+                }
+                selectedFile = url
+            case .failure(let error):
+                message = error.localizedDescription
+            }
+        }
+        .sheet(item: Binding(
+            get: { selectedFile.map(ImportFileReference.init(url:)) },
+            set: { selectedFile = $0?.url }
+        )) { reference in
+            CertificateImportSheet(fileURL: reference.url) { summary in
+                certificateSummary = summary
+                message = "Đã xác thực và lưu chứng chỉ: \(summary)"
+            }
+        }
+        .alert("Thông báo", isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("Đóng", role: .cancel) { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+}
+
+private struct ImportFileReference: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }
