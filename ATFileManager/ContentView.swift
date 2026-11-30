@@ -334,7 +334,7 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section("AT File Manager") {
-                    LabeledContent("Phiên bản", value: "1.3.0")
+                    LabeledContent("Phiên bản", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
                     LabeledContent("Yêu cầu", value: "iOS 16 trở lên")
                     Text("Nhập, tìm kiếm, sắp xếp, đổi tên, xem trước và chia sẻ tệp trong vùng lưu trữ riêng.")
                 }
@@ -715,7 +715,7 @@ struct SystemDiagnosticsView: View {
             Section("Môi trường chạy") {
                 LabeledContent("Thiết bị", value: isSimulator ? "Simulator" : "Thiết bị iOS")
                 LabeledContent("iOS", value: UIDevice.current.systemVersion)
-                LabeledContent("Kiến trúc", value: "(MemoryLayout<Int>.size * 8)-bit")
+                LabeledContent("Kiến trúc", value: "\(MemoryLayout<Int>.size * 8)-bit")
                 LabeledContent("Jailbreak", value: jailbreakSignals.isEmpty ? "Chưa phát hiện dấu hiệu" : "Có dấu hiệu (không xác minh)")
                 if !jailbreakSignals.isEmpty {
                     ForEach(jailbreakSignals, id: \.self) { path in
