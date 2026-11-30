@@ -19,21 +19,18 @@ Documents/
     ├── .Library/
     │   └── <project-id>.atpatch
     └── <project-name>/
-        ├── settings.json
         ├── .3105-project.plist
-        ├── Application/
-        │   └── com.example.app/
+        ├── com.example.app/
         │       └── Library/Preferences/config.plist
-        └── AppGroup/
-            └── group.com.example.shared/
+        └── group.com.example.shared/
                 └── Library/config.json
 ```
 
-Mỗi thư mục con trực tiếp dưới `Application` là Bundle ID; dưới `AppGroup` là App Group ID. Các file phía dưới được ánh xạ bằng đường dẫn tương đối. `settings.json` là nơi khai báo cấu hình dành cho người dùng và không phải payload đích.
+Mỗi thư mục con trực tiếp dưới workspace là Bundle ID hoặc App Group ID (nhận biết bằng tiền tố `group.`). Các file phía dưới được ánh xạ bằng đường dẫn tương đối. `settings.json` là nơi khai báo cấu hình dành cho người dùng và không phải payload đích.
 
 ## Vòng đời project
 
-1. Tạo project trong tab Patch; ứng dụng tạo workspace và hai vùng Application/AppGroup.
+1. Tạo project trong tab Patch; ứng dụng tạo workspace và hai vùng AppGroup.
 2. Đặt file payload vào đúng cây thư mục và tạo thư mục identifier hợp lệ.
 3. Chọn **Đồng bộ workspace** để quét file thường, tạo danh sách payload và cập nhật package trong thư viện.
 4. Xuất package bằng Share Sheet hoặc nhập package đã có. Khi nhập, project được cấp UUID cục bộ mới và payload được bung vào workspace.
@@ -41,7 +38,7 @@ Mỗi thư mục con trực tiếp dưới `Application` là Bundle ID; dưới 
 
 ## Package và tương thích
 
-ATFileManager hiện dùng envelope JSON `.atpatch` schema 1 để lưu Patch Project. Dữ liệu `Data` được mã hóa Base64 theo Codable. Đây là định dạng package của ATFileManager, **chưa tương thích nhị phân** với container `.3105` mã hóa/mật khẩu của dự án 3105.
+ATFileManager sử dụng codec package tương thích `.3105`: magic `3105PATCH\\0`, binary Property List envelope, schema v1-v3, AES-GCM, SHA-256 digest và PBKDF2-HMAC-SHA256 (100.000–1.000.000 vòng; mặc định 250.000) để bọc content key bằng mật khẩu. Package `.atpatch` JSON cũ vẫn được nhận để di trú.
 
 Manifest JSON v1 cũ có thể nhập nếu tất cả thao tác là `write` hoặc `replace`; chúng được chuyển thành payload trong project gắn với Bundle ID của ATFileManager. Manifest có thao tác `delete` hoặc merge vẫn được giữ nguyên luồng dùng trong Patch Engine cũ, không tự chuyển đổi để tránh mất ngữ nghĩa.
 
