@@ -13,11 +13,14 @@
 
 ## Định danh và cấu hình
 - Bundle ID: `com.atmobiledt.ATFileManager` (giữ nguyên).
-- App Group: `group.com.atmobiledt.ATFileManager`.
+- App Group riêng: `group.com.atmobiledt.ATFileManager`.
+- Bộ nhận diện tương thích AltStore Classic: `group.com.rileytestut.AltStore`.
+- Bộ nhận diện tương thích SideStore: `group.com.SideStore.SideStore`.
+- App Group Explorer phân loại hai nền tảng riêng biệt, nhưng chỉ mở container nếu identifier xuất hiện trong entitlement đã ký và iOS trả về URL hợp lệ.
 - Version: 1.4.0 (build 6).
 - Minimum iOS: 16.0.
 
-**Yêu cầu trước khi cài:** đăng ký App Group `group.com.atmobiledt.ATFileManager` trong Apple Developer account và bật capability cho App ID tương ứng. Provisioning profile phải chứa entitlement này. Nếu chưa đăng ký/cấp quyền, App Group Explorer sẽ báo container không khả dụng; ứng dụng vẫn chạy các tính năng Documents/Files.
+**Yêu cầu trước khi cài:** App Group riêng `group.com.atmobiledt.ATFileManager` phải được đăng ký và cấp trong provisioning profile. Hai identifier AltStore/SideStore là các ứng viên nhận diện, không phải quyền được cấp mặc định. Chúng chỉ hoạt động nếu bộ ký của AltStore Classic hoặc SideStore đưa đúng identifier vào entitlement đã ký và provisioning profile cho phép. Ứng dụng không tự thêm entitlement, không giả lập quyền và không thể truy cập group thuộc Team ID khác. Nếu không được cấp quyền, giao diện hiển thị trạng thái không khả dụng và các tính năng Documents/Files vẫn hoạt động.
 
 ## Build
 Mở `ATFileManager.xcodeproj`, chọn scheme `ATFileManager`, build cho iOS. GitHub Actions kiểm tra cú pháp Swift, plist/entitlement, build iOS và đóng gói IPA unsigned. IPA unsigned cần được ký bằng tài khoản Apple Developer/AltStore/Sideloadly trước khi cài.
