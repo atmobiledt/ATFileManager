@@ -41,13 +41,23 @@ Artifact hiện tại là unsigned IPA. Cần ký bằng provisioning profile h�
 - Nhập chứng chỉ không tự cấp entitlement, không tự ký/cài ứng dụng và không điều khiển AltStore. AltStore vẫn chịu trách nhiệm ký và cài IPA.
 - Không khai thác sandbox, không nâng quyền root, không bỏ qua Activation Lock và không giả mạo pairing record.
 
+## 3105-style Patch Project architecture
+
+The Patch tab now follows the 3105 project/workspace organization:
+- Patch Project records with stable project identity, author metadata, Bundle ID mappings, directory declarations and replacement payload rules.
+- Workspace layout: `Application/<Bundle ID>/...` and `AppGroup/<Group ID>/...`, plus an author-editable `settings.json`.
+- Workspace synchronization scans only the project workspace, rejects symbolic links and validates identifiers and relative paths.
+- Local Patch Project Library with JSON-based `.atpatch` package import/export and automatic workspace materialization on import.
+- Legacy manifest v1 import for write/replace operations; unsupported legacy actions remain available through the original Patch Engine rather than being silently discarded.
+- The `.atpatch` envelope is ATFileManager's initial project package format and is not yet byte-compatible with 3105's encrypted `.3105` container. Password-protected 3105 package interoperability remains a separate implementation step.
+
 ## Advanced File Workspace and Patch Engine
 
-The 3105-inspired first phase adds:
+The first phase adds:
 - Documents and entitled App Group workspace switching.
 - Hidden-file visibility, search, persistent favorites, metadata inspection and multi-file import.
 - Copy/move between the app's own Documents and its authorized App Group, with symbolic-link rejection and collision-safe staging.
-- JSON patch manifest schema v1 with write, replace, delete, recursive JSON merge and recursive plist merge.
+- Legacy JSON patch manifest schema v1 with write, replace, delete, recursive JSON merge and recursive plist merge.
 - Per-file snapshots, SHA-256 post-apply verification and guarded rollback that refuses to overwrite files changed after patching.
 
 See [Patch Manifest documentation](docs/PATCH_MANIFEST.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
