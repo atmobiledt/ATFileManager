@@ -97,6 +97,24 @@ enum AT3105PatchWorkspace {
         for name in ["Application", "AppGroup"] {
             try fileManager.createDirectory(at: root.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
         }
+        for identifier in project.allBundleIdentifiers {
+            let area = identifier.hasPrefix("group.") ? "AppGroup" : "Application"
+            let container = root.appendingPathComponent(area, isDirectory: true).appendingPathComponent(identifier, isDirectory: true)
+            try fileManager.createDirectory(at: container, withIntermediateDirectories: true)
+        }
+        for directory in project.directories {
+            let area = directory.bundleID.hasPrefix("group.") ? "AppGroup" : "Application"
+            let base = root.appendingPathComponent(area, isDirectory: true).appendingPathComponent(directory.bundleID, isDirectory: true)
+            let target = directory.relativePath.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1), isDirectory: true) }
+            try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
+        }
+        for rule in project.rules {
+            let area = rule.bundleID.hasPrefix("group.") ? "AppGroup" : "Application"
+            let base = root.appendingPathComponent(area, isDirectory: true).appendingPathComponent(rule.bundleID, isDirectory: true)
+            let target = rule.relativePath.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1)) }
+            try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try rule.replacementData.write(to: target, options: .atomic)
+        }
         let settings = root.appendingPathComponent("settings.json")
         if !fileManager.fileExists(atPath: settings.path) {
             let starter: [String: Any] = ["schemaVersion": 1, "fields": [[String: Any]]()]
@@ -124,8 +142,15 @@ enum AT3105PatchWorkspace {
             let isGroup = identifier.hasPrefix("group.") && identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
             guard isApp || isGroup else { throw AT3105PatchProjectError.invalidIdentifier }
         }
-        for item in project.directories { try validateRelativePath(item.relativePath) }
-        for item in project.rules { try validateRelativePath(item.relativePath) }
+        var targets = Set<String>()
+        for item in project.directories {
+            try validateRelativePath(item.relativePath)
+            guard targets.insert("D|\(item.bundleID)|\(item.relativePath)").inserted else { throw AT3105PatchProjectError.invalidPackage }
+        }
+        for item in project.rules {
+            try validateRelativePath(item.relativePath)
+            guard targets.insert("F|\(item.bundleID)|\(item.relativePath)").inserted else { throw AT3105PatchProjectError.invalidPackage }
+        }
         guard project.rules.count <= 5000, project.directories.count <= 5000 else { throw AT3105PatchProjectError.invalidPackage }
     }
 
@@ -210,7 +235,8 @@ enum AT3105PatchWorkspace {
 
         // Backward-compatible import of the repository's original manifest v1.
         if let legacy = try? JSONDecoder().decode(AT3105LegacyManifest.self, from: data),
-           legacy.schemaVersion == 1, !legacy.operations.isEmpty, legacy.operations.count <= 500 {
+           legacy.schemaVersion == 1, !legacy.operations.isEmpty, legacy.operations.count <= 500,
+           legacy.operations.allSatisfy({ ["write", "replace"].contains($0.action) }) {
             let ownBundle = Bundle.main.bundleIdentifier ?? "com.atmobiledt.ATFileManager"
             var rules: [AT3105PatchRule] = []
             for operation in legacy.operations where ["write", "replace"].contains(operation.action) {
