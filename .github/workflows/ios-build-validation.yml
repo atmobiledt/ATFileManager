@@ -15,8 +15,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
       - name: Build iOS Simulator target
         run: |
           xcodebuild \
@@ -24,5 +26,35 @@ jobs:
             -scheme ATFileManager \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Archive unsigned iOS app
+        run: |
+          xcodebuild \
+            -project ATFileManager.xcodeproj \
+            -scheme ATFileManager \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/ATFileManager.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Package and validate unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/ATFileManager.xcarchive/Products/Applications/ATFileManager.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && /usr/bin/zip -r "$GITHUB_WORKSPACE/ATFileManager-unsigned.ipa" Payload)
+          /usr/bin/unzip -t "$GITHUB_WORKSPACE/ATFileManager-unsigned.ipa"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/ipa/Payload/ATFileManager.app/Info.plist" | grep -Fx 'com.atmobiledt.ATFileManager'
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ATFileManager-unsigned-IPA
+          path: ATFileManager-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
