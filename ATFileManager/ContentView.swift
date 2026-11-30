@@ -77,15 +77,22 @@ final class FileStore: ObservableObject {
 struct ContentView: View {
     @StateObject private var store = FileStore()
     @State private var about = false
+    @State private var showGroupExplorer = false
     var body: some View {
         NavigationStack {
             BrowserView(folder: store.root, root: true, store: store)
                 .navigationTitle("AT File Manager")
                 .navigationBarTitleDisplayMode(.large)
-                .toolbar { ToolbarItem(placement: .topBarTrailing) {
-                    Button { about = true } label: { Image(systemName: "info.circle") }.accessibilityLabel("Giới thiệu")
-                } }
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button { showGroupExplorer = true } label: { Image(systemName: "square.stack.3d.up") }
+                            .accessibilityLabel("App Groups")
+                        Button { about = true } label: { Image(systemName: "info.circle") }
+                            .accessibilityLabel("Giới thiệu")
+                    }
+                }
                 .sheet(isPresented: $about) { AboutView() }
+                .sheet(isPresented: $showGroupExplorer) { AppGroupExplorerView() }
         }.tint(.indigo)
     }
 }
@@ -325,7 +332,7 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section("AT File Manager") {
-                    LabeledContent("Phiên bản", value: "1.1.0")
+                    LabeledContent("Phiên bản", value: "1.2.0")
                     LabeledContent("Yêu cầu", value: "iOS 16 trở lên")
                     Text("Nhập, tìm kiếm, sắp xếp, đổi tên, xem trước và chia sẻ tệp trong vùng lưu trữ riêng.")
                 }
@@ -349,5 +356,202 @@ private func icon(for url: URL) -> String {
     case "mp3", "m4a", "wav": return "waveform"
     case "mp4", "mov": return "video"
     default: return "doc"
+    }
+}
+
+
+private struct DiscoveredAppGroup: Identifiable {
+    let identifier: String
+    let containerURL: URL
+    var id: String { identifier }
+}
+
+@MainActor
+final class AppGroupScanner: ObservableObject {
+    @Published private(set) var groups: [DiscoveredAppGroup] = []
+    @Published private(set) var diagnostics: [String] = []
+    @Published private(set) var lastScan = Date()
+    @Published private(set) var isScanning = false
+
+    private let fileManager = FileManager.default
+
+    // Only identifiers explicitly configured for this signed app are candidates.
+    // containerURL() is the authority: a listed identifier is not considered accessible
+    // unless iOS actually returns its shared container.
+    private var configuredIdentifiers: [String] {
+        Bundle.main.object(forInfoDictionaryKey: "ATAppGroupIdentifiers") as? [String] ?? []
+    }
+
+    var environmentDescription: String {
+        let markers = ["/var/jb", "/Applications/Sileo.app", "/Applications/Cydia.app"]
+        return markers.contains(where: { fileManager.fileExists(atPath: $0) })
+            ? "Có dấu hiệu môi trường jailbreak"
+            : "iOS tiêu chuẩn hoặc chưa phát hiện dấu hiệu jailbreak"
+    }
+
+    func scan() {
+        isScanning = true
+        var found: [DiscoveredAppGroup] = []
+        var notes: [String] = []
+        let identifiers = Array(Set(configuredIdentifiers)).sorted()
+
+        if identifiers.isEmpty {
+            notes.append("Chưa cấu hình App Group Identifier cho ứng dụng.")
+            notes.append("App Group chỉ hoạt động khi cùng identifier được cấp entitlement cho ứng dụng này và ứng dụng đối tác.")
+        } else {
+            for identifier in identifiers {
+                guard identifier.hasPrefix("group."), !identifier.contains(" ") else {
+                    notes.append("\(identifier): định dạng identifier không hợp lệ.")
+                    continue
+                }
+                if let url = fileManager.containerURL(forSecurityApplicationGroupIdentifier: identifier) {
+                    found.append(DiscoveredAppGroup(identifier: identifier, containerURL: url))
+                    notes.append("\(identifier): container khả dụng.")
+                } else {
+                    notes.append("\(identifier): iOS không cấp container. Kiểm tra entitlement và provisioning profile.")
+                }
+            }
+        }
+
+        groups = found
+        diagnostics = notes
+        lastScan = Date()
+        isScanning = false
+    }
+}
+
+struct AppGroupExplorerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var scanner = AppGroupScanner()
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.title2).foregroundStyle(.indigo)
+                            .frame(width: 44, height: 44)
+                            .background(Color.indigo.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("App Group Explorer").font(.headline)
+                            Text("Tự kiểm tra các nhóm được cấu hình cho ứng dụng")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 5)
+                    Label(scanner.environmentDescription, systemImage: "iphone")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button {
+                        scanner.scan()
+                    } label: {
+                        Label(scanner.isScanning ? "Đang quét…" : "Quét App Groups", systemImage: "arrow.clockwise")
+                    }.disabled(scanner.isScanning)
+                }
+
+                Section("Container truy cập được") {
+                    if scanner.groups.isEmpty {
+                        ContentUnavailableView(
+                            "Chưa tìm thấy App Group",
+                            systemImage: "folder.badge.questionmark",
+                            description: Text("Không có identifier đã cấu hình hoặc iOS chưa cấp quyền container.")
+                        )
+                    } else {
+                        ForEach(scanner.groups) { group in
+                            NavigationLink {
+                                AppGroupContainerView(group: group)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(group.identifier).font(.subheadline.weight(.semibold))
+                                    Text(group.containerURL.path).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Chẩn đoán") {
+                    ForEach(Array(scanner.diagnostics.enumerated()), id: \.offset) { _, note in
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Lần quét: \(scanner.lastScan.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+
+                Section {
+                    Text("Quét này chỉ kiểm tra những App Group Identifier đã được khai báo trong ứng dụng và được iOS cấp quyền. iOS không cho phép ứng dụng thông thường liệt kê App Group riêng của các ứng dụng khác.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Dấu hiệu jailbreak chỉ phục vụ chẩn đoán môi trường; không tự cấp quyền root hoặc mở khóa sandbox.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("App Groups")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Đóng") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { scanner.scan() } label: { Image(systemName: "arrow.clockwise") }
+                        .accessibilityLabel("Quét lại")
+                }
+            }
+            .onAppear { scanner.scan() }
+        }
+        .tint(.indigo)
+    }
+}
+
+private struct AppGroupContainerView: View {
+    let group: DiscoveredAppGroup
+    @State private var entries: [URL] = []
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            Section {
+                LabeledContent("App Group", value: group.identifier)
+                LabeledContent("Số mục", value: "\(entries.count)")
+            }
+            Section("Nội dung container") {
+                if let error {
+                    Text(error).foregroundStyle(.secondary)
+                } else if entries.isEmpty {
+                    ContentUnavailableView("Container trống", systemImage: "folder")
+                } else {
+                    ForEach(entries, id: \.standardizedFileURL.path) { url in
+                        HStack(spacing: 10) {
+                            Image(systemName: ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false) ? "folder.fill" : "doc")
+                                .foregroundStyle(.indigo)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(url.lastPathComponent).lineLimit(1)
+                                Text(url.path).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Container")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { loadEntries() } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("Làm mới")
+            }
+        }
+        .onAppear(perform: loadEntries)
+    }
+
+    private func loadEntries() {
+        do {
+            let urls = try FileManager.default.contentsOfDirectory(
+                at: group.containerURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            )
+            entries = urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            error = nil
+        } catch {
+            entries = []
+            self.error = error.localizedDescription
+        }
     }
 }
