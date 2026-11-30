@@ -105,7 +105,7 @@ struct ContentView: View {
             }.tabItem { Label("Tệp", systemImage: "folder.fill") }
             NavigationStack { AdvancedWorkspaceView() }
                 .tabItem { Label("Không gian", systemImage: "square.grid.2x2") }
-            NavigationStack { PatchEngineView() }
+            NavigationStack { AT3105PatchProjectsView() }
                 .tabItem { Label("Patch", systemImage: "wrench.and.screwdriver") }
             NavigationStack { StorageOverviewView(root: store.root) }
                 .tabItem { Label("Lưu trữ", systemImage: "chart.pie.fill") }
