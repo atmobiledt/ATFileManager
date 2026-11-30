@@ -302,13 +302,13 @@ final class AT3105PatchProjectStore: ObservableObject {
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    func create(name: String, bundleID: String) {
+    func create(name: String, bundleID: String, password: String? = nil) {
         do {
             var project = AT3105PatchProject(name: name, bundleIdentifiers: [bundleID])
             try AT3105PatchWorkspace.validate(project)
             _ = try AT3105PatchWorkspace.createWorkspace(for: project)
             project.updatedAt = Date()
-            try save(project)
+            try save(project, password: password)
             message = "Đã tạo Patch Project và workspace theo Bundle ID/App Group."
         } catch { message = error.localizedDescription }
     }
@@ -326,14 +326,22 @@ final class AT3105PatchProjectStore: ObservableObject {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            let summary = try AT3105CompatiblePackageCodec.inspect(data)
-            if summary.isPasswordProtected {
-                pendingImportData = data
-                needsImportPassword = true
-                return
+            if data.starts(with: Data("3105PATCH\\0".utf8)) {
+                let summary = try AT3105CompatiblePackageCodec.inspect(data)
+                if summary.isPasswordProtected {
+                    pendingImportData = data
+                    needsImportPassword = true
+                    return
+                }
+                let imported = try AT3105CompatiblePackageCodec.decode(data, password: nil)
+                installImportedProject(imported, packageData: data)
+            } else {
+                var legacy = try AT3105PatchWorkspace.decodePackage(data)
+                if projects.contains(where: { $0.id == legacy.id }) { legacy.id = UUID() }
+                let migratedData = try AT3105CompatiblePackageCodec.encode(project: legacy, password: nil)
+                let migrated = try AT3105CompatiblePackageCodec.decode(migratedData, password: nil)
+                installImportedProject(migrated, packageData: migratedData)
             }
-            let imported = try AT3105CompatiblePackageCodec.decode(data, password: nil)
-            installImportedProject(imported, packageData: data)
         } catch { message = error.localizedDescription }
     }
 
@@ -395,7 +403,7 @@ final class AT3105PatchProjectStore: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
-    private func save(_ project: AT3105PatchProject) throws {
+    private func save(_ project: AT3105PatchProject, password: String? = nil) throws {
         guard let libraryURL else { throw AT3105PatchProjectError.invalidPackage }
         try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
         let packageURL = libraryURL.appendingPathComponent(project.id.uuidString + ".3105")
@@ -409,10 +417,15 @@ final class AT3105PatchProjectStore: ObservableObject {
                 }
                 data = try AT3105CompatiblePackageCodec.update(original, project: project, contentKey: key)
             } else {
-                data = try AT3105PatchWorkspace.packageData(for: project)
+                data = try AT3105PatchWorkspace.packageData(for: project, password: password)
             }
         } else {
-            data = try AT3105PatchWorkspace.packageData(for: project)
+            data = try AT3105PatchWorkspace.packageData(for: project, password: password)
+        }
+        let summary = try AT3105CompatiblePackageCodec.inspect(data)
+        if summary.isPasswordProtected, AT3105ContentKeyStore.load(packageID: project.id) == nil {
+            let decoded = try AT3105CompatiblePackageCodec.decode(data, password: password)
+            try AT3105ContentKeyStore.store(decoded.contentKey, packageID: project.id)
         }
         try data.write(to: packageURL, options: .atomic)
         reload()
@@ -431,6 +444,7 @@ struct AT3105PatchProjectsView: View {
     @State private var projectName = ""
     @State private var projectBundleID = Bundle.main.bundleIdentifier ?? "com.atmobiledt.ATFileManager"
     @State private var importPassword = ""
+    @State private var projectPassword = ""
     @State private var importing = false
     @State private var deleting: AT3105PatchProject?
     @State private var exportURL: URL?
@@ -477,14 +491,15 @@ struct AT3105PatchProjectsView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { importing = true } label: { Image(systemName: "square.and.arrow.down") }
-                Button { projectName = ""; projectBundleID = Bundle.main.bundleIdentifier ?? "com.atmobiledt.ATFileManager"; creating = true } label: { Image(systemName: "plus") }
+                Button { projectName = ""; projectBundleID = Bundle.main.bundleIdentifier ?? "com.atmobiledt.ATFileManager"; projectPassword = ""; creating = true } label: { Image(systemName: "plus") }
             }
         }
         .alert("Tạo Patch Project", isPresented: $creating) {
             TextField("Tên project", text: $projectName)
             TextField("Bundle ID hoặc App Group", text: $projectBundleID)
-            Button("Hủy", role: .cancel) {}
-            Button("Tạo") { store.create(name: projectName, bundleID: projectBundleID) }
+            SecureField("Mật khẩu package (tùy chọn)", text: $projectPassword)
+            Button("Hủy", role: .cancel) { projectPassword = "" }
+            Button("Tạo") { store.create(name: projectName, bundleID: projectBundleID, password: projectPassword.isEmpty ? nil : projectPassword); projectPassword = "" }
         } message: { Text("Tạo workspace theo thư mục Bundle ID/App Group như 3105.") }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
             switch result {
