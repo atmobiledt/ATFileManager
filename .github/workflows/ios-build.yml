@@ -17,7 +17,7 @@ jobs:
 
       - name: Unpack project source
         run: |
-          unzip -q source/ATFileManager-source.zip -d "$GITHUB_WORKSPACE"
+          unzip -oq source/ATFileManager-source.zip -d "$GITHUB_WORKSPACE"
           test -f ATFileManager.xcodeproj/project.pbxproj
           test -f ATFileManager/ContentView.swift
 
