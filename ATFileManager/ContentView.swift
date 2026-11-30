@@ -96,6 +96,10 @@ struct ContentView: View {
                         Button { about = true } label: { Image(systemName: "info.circle") }
                     }}
             }.tabItem { Label("Tệp", systemImage: "folder.fill") }
+            NavigationStack { AdvancedWorkspaceView() }
+                .tabItem { Label("Không gian", systemImage: "square.grid.2x2") }
+            NavigationStack { PatchEngineView() }
+                .tabItem { Label("Patch", systemImage: "wrench.and.screwdriver") }
             NavigationStack { StorageOverviewView(root: store.root) }
                 .tabItem { Label("Lưu trữ", systemImage: "chart.pie.fill") }
             NavigationStack { AppInformationView() }
@@ -1115,4 +1119,162 @@ private struct SigningCertificateView: View {
 private struct ImportFileReference: Identifiable {
     let url: URL
     var id: String { url.absoluteString }
+}
+
+private enum WorkspaceRoot: String, CaseIterable, Identifiable {
+    case documents = "Documents"
+    case appGroup = "App Group"
+    var id: String { rawValue }
+}
+
+private struct WorkspaceEntry: Identifiable {
+    let url: URL
+    let isDirectory: Bool
+    let size: Int64
+    let modified: Date?
+    var id: String { url.standardizedFileURL.path }
+    var name: String { url.lastPathComponent }
+}
+
+struct AdvancedWorkspaceView: View {
+    @State private var rootChoice: WorkspaceRoot = .documents
+    @State private var showHidden = false
+    @State private var favoritesOnly = false
+    @State private var query = ""
+    @State private var entries: [WorkspaceEntry] = []
+    @State private var favorites = Set(UserDefaults.standard.stringArray(forKey: "ATFileManager.Favorites") ?? [])
+    @State private var selectedEntry: WorkspaceEntry?
+    @State private var message: String?
+    @State private var importing = false
+    private let groupID = "group.com.atmobiledt.ATFileManager"
+
+    private var rootURL: URL? {
+        rootChoice == .documents
+            ? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            : FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+    }
+    private var filtered: [WorkspaceEntry] {
+        entries.filter { (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) &&
+            (!favoritesOnly || favorites.contains($0.id)) }
+    }
+
+    var body: some View {
+        List {
+            Section("Workspace") {
+                Picker("Vùng lưu trữ", selection: $rootChoice) {
+                    ForEach(WorkspaceRoot.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                Toggle("Hiển thị tệp ẩn", isOn: $showHidden)
+                Toggle("Chỉ mục yêu thích", isOn: $favoritesOnly)
+                if rootChoice == .appGroup && rootURL == nil {
+                    Label("iOS chưa cấp App Group container. Kiểm tra entitlement và provisioning profile.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Text("Chỉ hiển thị Documents hoặc App Group được iOS cấp; không quét sandbox ứng dụng khác.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Section("Nội dung") {
+                HStack {
+                    Text("\(filtered.count) mục")
+                    Spacer()
+                    Button { importing = true } label: { Label("Nhập", systemImage: "square.and.arrow.down") }
+                }
+                ForEach(filtered) { entry in
+                    HStack(spacing: 10) {
+                        Image(systemName: entry.isDirectory ? "folder.fill" : "doc")
+                            .foregroundStyle(entry.isDirectory ? .blue : .indigo).frame(width: 28)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.name).lineLimit(1)
+                            Text(entry.isDirectory ? "Thư mục" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button { toggleFavorite(entry) } label: {
+                            Image(systemName: favorites.contains(entry.id) ? "star.fill" : "star")
+                                .foregroundStyle(favorites.contains(entry.id) ? .yellow : .secondary)
+                        }.buttonStyle(.plain)
+                        Button { selectedEntry = entry } label: { Image(systemName: "info.circle") }.buttonStyle(.plain)
+                    }
+                    .contextMenu {
+                        if !entry.isDirectory { ShareLink(item: entry.url) { Label("Chia sẻ", systemImage: "square.and.arrow.up") } }
+                        Button { toggleFavorite(entry) } label: { Label("Yêu thích", systemImage: "star") }
+                    }
+                }
+            }
+        }
+        .navigationTitle("File Workspace")
+        .searchable(text: $query, prompt: "Tìm trong vùng đã cấp quyền")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { refresh() } label: { Image(systemName: "arrow.clockwise") }.disabled(rootURL == nil)
+            }
+        }
+        .onAppear(perform: refresh)
+        .onChange(of: rootChoice) { _ in refresh() }
+        .onChange(of: showHidden) { _ in refresh() }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard let destination = rootURL else { return }
+            switch result {
+            case .success(let urls):
+                var failures: [String] = []
+                for source in urls {
+                    let access = source.startAccessingSecurityScopedResource()
+                    defer { if access { source.stopAccessingSecurityScopedResource() } }
+                    do { try FileManager.default.copyItem(at: source, to: uniqueDestination(for: source.lastPathComponent, in: destination)) }
+                    catch { failures.append("\(source.lastPathComponent): \(error.localizedDescription)") }
+                }
+                refresh()
+                if !failures.isEmpty { message = failures.joined(separator: "\n") }
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
+        .sheet(item: $selectedEntry) { entry in
+            NavigationStack {
+                List {
+                    LabeledContent("Tên", value: entry.name)
+                    LabeledContent("Loại", value: entry.isDirectory ? "Thư mục" : entry.url.pathExtension.uppercased())
+                    LabeledContent("Dung lượng", value: ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
+                    LabeledContent("Sửa đổi", value: entry.modified?.formatted(date: .abbreviated, time: .shortened) ?? "Không rõ")
+                    LabeledContent("Đường dẫn", value: entry.url.path).textSelection(.enabled)
+                    if !entry.isDirectory { ShareLink(item: entry.url) { Label("Chia sẻ tệp", systemImage: "square.and.arrow.up") } }
+                }
+                .navigationTitle("Thông tin mục")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Đóng") { selectedEntry = nil } } }
+            }
+        }
+        .alert("Thông báo", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("Đóng", role: .cancel) { message = nil }
+        } message: { Text(message ?? "") }
+    }
+
+    private func refresh() {
+        guard let root = rootURL else { entries = []; return }
+        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: options)) ?? []
+        entries = urls.map { url in
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+            return WorkspaceEntry(url: url, isDirectory: values?.isDirectory ?? false, size: Int64(values?.fileSize ?? 0), modified: values?.contentModificationDate)
+        }.sorted {
+            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    private func toggleFavorite(_ entry: WorkspaceEntry) {
+        if favorites.contains(entry.id) { favorites.remove(entry.id) } else { favorites.insert(entry.id) }
+        UserDefaults.standard.set(Array(favorites), forKey: "ATFileManager.Favorites")
+    }
+
+    private func uniqueDestination(for name: String, in folder: URL) -> URL {
+        let initial = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: initial.path) else { return initial }
+        let base = initial.deletingPathExtension().lastPathComponent
+        let ext = initial.pathExtension
+        var candidate: URL
+        repeat {
+            let suffix = String(UUID().uuidString.prefix(8))
+            candidate = folder.appendingPathComponent(ext.isEmpty ? "\(base)-\(suffix)" : "\(base)-\(suffix).\(ext)")
+        } while FileManager.default.fileExists(atPath: candidate.path)
+        return candidate
+    }
 }
