@@ -576,7 +576,6 @@ struct AT3105PatchProjectsView: View {
                     if !shown {
                         creating = false
                         store.needsImportPassword = false
-                        store.message = nil
                     }
                 }
             )
