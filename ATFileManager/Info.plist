@@ -15,13 +15,13 @@
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>MinimumOSVersion</key><string>16.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-<key>ATAppGroupIdentifiers</key><array/>
+<key>ATAppGroupIdentifiers</key><array><string>group.com.atmobiledt.ATFileManager</string></array>
 <key>CFBundleDisplayName</key><string>AT File Manager</string>
 <key>CFBundleIdentifier</key><string>com.atmobiledt.ATFileManager</string>
 <key>CFBundleName</key><string>ATFileManager</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.3.0</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.4.0</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>UILaunchScreen</key><dict/>
