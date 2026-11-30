@@ -3,6 +3,14 @@ import UIKit
 import UniformTypeIdentifiers
 import Security
 
+private extension Notification.Name {
+    static let atIncomingPKCS12 = Notification.Name("ATFileManager.IncomingPKCS12")
+}
+
+private extension UTType {
+    static let atPKCS12 = UTType(importedAs: "com.rsa.pkcs-12", conformingTo: .data)
+}
+
 struct ManagedFile: Identifiable, Hashable {
     let url: URL
     var id: String { url.standardizedFileURL.path }
@@ -99,6 +107,11 @@ struct ContentView: View {
         }
         .tint(.indigo)
         .sheet(isPresented: $about) { AboutView() }
+        // iOS delivers a user-opened .p12/.pfx document here when the app is registered
+        // for the PKCS#12 document type. The receiving screen still asks for its password.
+        .onOpenURL { url in
+            NotificationCenter.default.post(name: .atIncomingPKCS12, object: url)
+        }
     }
 }
 
@@ -910,7 +923,7 @@ private struct SigningCertificateView: View {
                     Image(systemName: "checkmark.seal.fill")
                         .font(.system(size: 34)).foregroundStyle(.indigo)
                     Text("Chứng chỉ ký ứng dụng").font(.headline)
-                    Text("Nhận tệp P12 do AltStore tùy chỉnh xuất ra, xác thực danh tính ký và lưu an toàn trên thiết bị.")
+                    Text("Tự nhận tệp P12 khi bạn mở/chia sẻ từ AltStore hoặc Files; xác thực danh tính ký và lưu an toàn trên thiết bị.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }.padding(.vertical, 8)
             }
@@ -934,7 +947,7 @@ private struct SigningCertificateView: View {
             }
             Section("Cách sử dụng") {
                 Text("1. Trong AltStore tùy chỉnh, chọn xuất chứng chỉ và xác nhận thao tác.")
-                Text("2. Lưu tệp .p12 vào Files hoặc chia sẻ sang ATFileManager.")
+                Text("2. Chọn Mở bằng ATFileManager hoặc chia sẻ tệp .p12. Ứng dụng sẽ tự nhận tệp khi được iOS chuyển giao.")
                 Text("3. Chọn tệp tại đây và nhập mật khẩu P12.")
                 Text("4. ATFileManager xác thực chứng chỉ cùng khóa riêng trước khi lưu.")
             }
@@ -944,7 +957,18 @@ private struct SigningCertificateView: View {
             }
         }
         .navigationTitle("Chứng chỉ")
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+        .onReceive(NotificationCenter.default.publisher(for: .atIncomingPKCS12)) { notification in
+            guard let url = notification.object as? URL else { return }
+            let ext = url.pathExtension.lowercased()
+            guard ext == "p12" || ext == "pfx" else {
+                message = "Tệp được mở không phải chứng chỉ .p12 hoặc .pfx."
+                return
+            }
+            // Opening the document is the user's explicit handoff. Do not import
+            // until they enter the P12 passphrase and tap “Xác thực & lưu”.
+            selectedFile = url
+        }
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.atPKCS12], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
