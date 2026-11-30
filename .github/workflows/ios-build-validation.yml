@@ -16,8 +16,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Show Xcode version and validate metadata
+        run: |
+          xcodebuild -version
+          plutil -lint ATFileManager/Info.plist
+          plutil -lint ATFileManager/ATFileManager.entitlements
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' ATFileManager/Info.plist | grep -Fx 'com.atmobiledt.ATFileManager'
+          /usr/libexec/PlistBuddy -c 'Print :ATAppGroupIdentifiers:0' ATFileManager/Info.plist | grep -Fx 'group.com.atmobiledt.ATFileManager'
 
       - name: Build iOS Simulator target
         run: |
