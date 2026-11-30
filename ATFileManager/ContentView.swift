@@ -917,6 +917,11 @@ private struct SigningCertificateView: View {
     @State private var selectedFile: URL?
     @State private var certificateSummary: String?
     @State private var message: String?
+    @State private var showingProfileImporter = false
+    @State private var showingIPAImporter = false
+    @State private var profileStatus = "Chưa nhập provisioning profile"
+    @State private var profileDetails = ""
+    @State private var importedIPA: URL?
 
     var body: some View {
         List {
@@ -945,6 +950,19 @@ private struct SigningCertificateView: View {
                 } else {
                     Text("Chưa nhập chứng chỉ nào.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("Provisioning profile (.mobileprovision)") {
+                Button { showingProfileImporter = true } label: { Label("Kiểm tra provisioning profile", systemImage: "doc.badge.gearshape") }
+                LabeledContent("Trạng thái", value: profileStatus)
+                if !profileDetails.isEmpty { Text(profileDetails).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                Text("Chỉ đọc metadata nhúng; không cài profile và không tự cấp entitlement.").font(.caption2).foregroundStyle(.secondary)
+            }
+            Section("Chuyển IPA sang AltStore / SideStore") {
+                Button { showingIPAImporter = true } label: { Label("Chọn IPA từ Files", systemImage: "square.and.arrow.up") }
+                if let importedIPA {
+                    ShareLink(item: importedIPA) { Label("Chia sẻ \\(importedIPA.lastPathComponent)", systemImage: "arrowshape.turn.up.right") }
+                    Text("Chọn AltStore/SideStore trong bảng chia sẻ iOS nếu ứng dụng đích xuất hiện.").font(.caption2).foregroundStyle(.secondary)
                 }
             }
             Section("Cách sử dụng") {
@@ -984,6 +1002,26 @@ private struct SigningCertificateView: View {
                 message = error.localizedDescription
             }
         }
+        .fileImporter(isPresented: $showingProfileImporter, allowedContentTypes: [UTType(filenameExtension: "mobileprovision") ?? .data], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls): if let url = urls.first { inspectProfile(from: url) }
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
+        .fileImporter(isPresented: $showingIPAImporter, allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let source = urls.first else { return }
+                let access = source.startAccessingSecurityScopedResource()
+                defer { if access { source.stopAccessingSecurityScopedResource() } }
+                do {
+                    let destination = FileManager.default.temporaryDirectory.appendingPathComponent("ATFileManager-" + UUID().uuidString + ".ipa")
+                    try FileManager.default.copyItem(at: source, to: destination)
+                    importedIPA = destination
+                } catch { message = "Không thể chuẩn bị IPA: \\(error.localizedDescription)" }
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
         .sheet(item: Binding(
             get: { selectedFile.map(ImportFileReference.init(url:)) },
             set: { selectedFile = $0?.url }
@@ -1002,6 +1040,39 @@ private struct SigningCertificateView: View {
             Text(message ?? "")
         }
     }
+
+    private func inspectProfile(from url: URL) {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            guard data.count <= 10 * 1024 * 1024,
+                  let plistData = embeddedPropertyList(in: data),
+                  let object = try PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] else {
+                throw NSError(domain: "ATFileManager.Profile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy metadata provisioning profile hợp lệ."])
+            }
+            let name = object["Name"] as? String ?? url.lastPathComponent
+            let uuid = object["UUID"] as? String ?? "—"
+            let teams = object["TeamIdentifier"] as? [String] ?? []
+            let expiration = object["ExpirationDate"] as? Date
+            let groups = ((object["Entitlements"] as? [String: Any])?["com.apple.security.application-groups"] as? [String]) ?? []
+            profileDetails = [
+                "Tên: \(name)", "UUID: \(uuid)",
+                "Team ID: \(teams.isEmpty ? "—" : teams.joined(separator: ", "))",
+                "Hết hạn: \(expiration?.formatted(date: .abbreviated, time: .shortened) ?? "—")",
+                "App Groups: \(groups.isEmpty ? "Không khai báo" : groups.joined(separator: ", "))"
+            ].joined(separator: "\n")
+            profileStatus = "Đã đọc metadata"
+        } catch { profileStatus = "Không hợp lệ"; message = error.localizedDescription }
+    }
+
+    private func embeddedPropertyList(in data: Data) -> Data? {
+        for marker in [Data("<?xml".utf8), Data("bplist00".utf8)] {
+            if let range = data.range(of: marker) { return data.subdata(in: range.lowerBound..<data.endIndex) }
+        }
+        return nil
+    }
+
 }
 
 private struct ImportFileReference: Identifiable {
