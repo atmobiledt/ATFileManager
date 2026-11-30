@@ -36,6 +36,28 @@ struct AT3105PatchProject: Codable, Identifiable, Hashable {
         return (bundleIdentifiers + directories.map(\.bundleID) + rules.map(\.bundleID)).filter { seen.insert($0).inserted }
     }
 
+    init(
+        id: UUID = UUID(),
+        name: String,
+        author: String = "",
+        isPrivate: Bool = false,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        bundleIdentifiers: [String] = [],
+        directories: [AT3105PatchDirectory] = [],
+        rules: [AT3105PatchRule] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.author = author
+        self.isPrivate = isPrivate
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.bundleIdentifiers = bundleIdentifiers
+        self.directories = directories
+        self.rules = rules
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, name, author, isPrivate, createdAt, updatedAt, bundleIdentifiers, directories, rules
     }
