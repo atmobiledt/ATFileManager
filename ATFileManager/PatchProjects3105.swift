@@ -87,12 +87,35 @@ enum AT3105PatchWorkspace {
     }
 
     static func workspaceURL(for project: AT3105PatchProject, fileManager: FileManager = .default) throws -> URL {
-        try patchesRoot(fileManager: fileManager).appendingPathComponent(project.id.uuidString, isDirectory: true)
+        let root = try patchesRoot(fileManager: fileManager)
+        let candidates = (try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])) ?? []
+        for candidate in candidates {
+            let values = try? candidate.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values?.isDirectory == true, values?.isSymbolicLink != true else { continue }
+            let markerURL = candidate.appendingPathComponent(markerName)
+            guard let data = try? Data(contentsOf: markerURL),
+                  let marker = try? PropertyListDecoder().decode(AT3105WorkspaceMarker.self, from: data),
+                  marker.projectID == project.id else { continue }
+            return candidate
+        }
+        return root.appendingPathComponent(safeWorkspaceName(project.name), isDirectory: true)
     }
 
     static func createWorkspace(for project: AT3105PatchProject, fileManager: FileManager = .default) throws -> URL {
         try validate(project)
-        let root = try workspaceURL(for: project, fileManager: fileManager)
+        var root = try workspaceURL(for: project, fileManager: fileManager)
+        if fileManager.fileExists(atPath: root.path) {
+            let markerURL = root.appendingPathComponent(markerName)
+            let marker = (try? Data(contentsOf: markerURL)).flatMap { try? PropertyListDecoder().decode(AT3105WorkspaceMarker.self, from: $0) }
+            if marker?.projectID != project.id {
+                let base = root.lastPathComponent
+                var suffix = 2
+                repeat {
+                    root = root.deletingLastPathComponent().appendingPathComponent("\\(base) (\\(suffix))", isDirectory: true)
+                    suffix += 1
+                } while fileManager.fileExists(atPath: root.path)
+            }
+        }
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         for name in ["Application", "AppGroup"] {
             try fileManager.createDirectory(at: root.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
@@ -123,6 +146,12 @@ enum AT3105PatchWorkspace {
         }
         try writeMarker(project, at: root)
         return root
+    }
+
+    private static func safeWorkspaceName(_ name: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -_"))
+        let value = String(name.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+        return value.isEmpty ? "Patch" : value
     }
 
     static func writeMarker(_ project: AT3105PatchProject, at root: URL) throws {
@@ -181,7 +210,7 @@ enum AT3105PatchWorkspace {
                 guard values.isDirectory == true, values.isSymbolicLink != true else { throw AT3105PatchProjectError.unsafePath }
                 let identifier = identifierURL.lastPathComponent
                 let valid = identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
-                guard valid, (!isGroup || identifier.hasPrefix("group.")) else { throw AT3105PatchProjectError.invalidIdentifier }
+                guard valid, (isGroup ? identifier.hasPrefix("group.") : !identifier.hasPrefix("group.")) else { throw AT3105PatchProjectError.invalidIdentifier }
                 bundleIDs.insert(identifier)
 
                 guard let enumerator = fileManager.enumerator(at: identifierURL, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) else { continue }
