@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct ManagedFile: Identifiable, Hashable {
@@ -333,7 +334,7 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section("AT File Manager") {
-                    LabeledContent("Phiên bản", value: "1.2.0")
+                    LabeledContent("Phiên bản", value: "1.3.0")
                     LabeledContent("Yêu cầu", value: "iOS 16 trở lên")
                     Text("Nhập, tìm kiếm, sắp xếp, đổi tên, xem trước và chia sẻ tệp trong vùng lưu trữ riêng.")
                 }
