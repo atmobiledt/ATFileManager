@@ -1145,6 +1145,8 @@ struct AdvancedWorkspaceView: View {
     @State private var selectedEntry: WorkspaceEntry?
     @State private var message: String?
     @State private var importing = false
+    @State private var pendingMove: WorkspaceEntry?
+    @State private var confirmingMove = false
     private let groupID = "group.com.atmobiledt.ATFileManager"
 
     private var rootURL: URL? {
@@ -1197,6 +1199,10 @@ struct AdvancedWorkspaceView: View {
                     .contextMenu {
                         if !entry.isDirectory { ShareLink(item: entry.url) { Label("Chia sẻ", systemImage: "square.and.arrow.up") } }
                         Button { toggleFavorite(entry) } label: { Label("Yêu thích", systemImage: "star") }
+                        Button { transfer(entry, move: false) } label: { Label("Sao chép sang vùng còn lại", systemImage: "doc.on.doc") }
+                        Button(role: .destructive) { pendingMove = entry; confirmingMove = true } label: {
+                            Label("Di chuyển sang vùng còn lại", systemImage: "folder")
+                        }
                     }
                 }
             }
@@ -1241,6 +1247,13 @@ struct AdvancedWorkspaceView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Đóng") { selectedEntry = nil } } }
             }
         }
+        .confirmationDialog("Di chuyển mục sang vùng lưu trữ còn lại?", isPresented: $confirmingMove, titleVisibility: .visible) {
+            Button("Di chuyển", role: .destructive) {
+                if let pendingMove { transfer(pendingMove, move: true) }
+                pendingMove = nil
+            }
+            Button("Hủy", role: .cancel) { pendingMove = nil }
+        } message: { Text("Nguồn sẽ bị xóa sau khi bản sao ở vùng đích được tạo thành công.") }
         .alert("Thông báo", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("Đóng", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
@@ -1257,6 +1270,21 @@ struct AdvancedWorkspaceView: View {
             if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+
+    private func transfer(_ entry: WorkspaceEntry, move: Bool) {
+        let destination: URL?
+        if rootChoice == .documents {
+            destination = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        } else {
+            destination = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        }
+        guard let destination else { message = "iOS chưa cấp vùng đích App Group."; return }
+        do {
+            let result = try AT3105FileTransfer.transferItem(at: entry.url, into: destination, move: move)
+            message = "\(move ? "Đã di chuyển" : "Đã sao chép") đến \(result.lastPathComponent)"
+            refresh()
+        } catch { message = error.localizedDescription }
     }
 
     private func toggleFavorite(_ entry: WorkspaceEntry) {
@@ -1589,5 +1617,107 @@ struct PatchEngineView: View {
             let name = try ATPatchEngine.rollbackLatest(in: backupDirectory, targetRoot: targetRoot, targetKind: targetKind)
             message = "Đã rollback patch: \(name)"
         } catch { message = error.localizedDescription }
+    }
+}
+
+
+// Adapted from YangJiiii/3105 ThreeOneOSFive/helpers/FileManagerService.swift.
+// Copyright and GPL-3.0 attribution are recorded in THIRD_PARTY_NOTICES.md.
+// The transfer implementation is limited to user-authorized Documents/App Group roots.
+private enum AT3105FileTransfer {
+    enum TransferError: LocalizedError {
+        case invalidName, missingSource, invalidDestination, symbolicLink, recursiveDestination, transferFailed
+        var errorDescription: String? {
+            switch self {
+            case .invalidName: return "Tên tệp không hợp lệ."
+            case .missingSource: return "Không tìm thấy tệp nguồn."
+            case .invalidDestination: return "Vùng đích không khả dụng."
+            case .symbolicLink: return "Không hỗ trợ symbolic link."
+            case .recursiveDestination: return "Không thể sao chép thư mục vào chính nó."
+            case .transferFailed: return "Không thể hoàn tất thao tác tệp."
+            }
+        }
+    }
+
+    static func validatedName(_ rawName: String) throws -> String {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw TransferError.invalidName
+        }
+        guard name.lengthOfBytes(using: .utf8) <= 255 else { throw TransferError.invalidName }
+        return name
+    }
+
+    static func transferItem(at sourceURL: URL, into destinationDirectory: URL, move: Bool) throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sourceURL.path) else { throw TransferError.missingSource }
+        var sourceValues = try sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard sourceValues.isSymbolicLink != true else { throw TransferError.symbolicLink }
+        let destinationValues = try destinationDirectory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard destinationValues.isDirectory == true, destinationValues.isSymbolicLink != true else {
+            throw TransferError.invalidDestination
+        }
+        try validateNoSymbolicLinks(in: sourceURL)
+        if sourceValues.isDirectory == true {
+            let sourcePath = sourceURL.standardizedFileURL.path + "/"
+            let destinationPath = destinationDirectory.standardizedFileURL.path + "/"
+            guard destinationDirectory.standardizedFileURL != sourceURL.standardizedFileURL,
+                  !destinationPath.hasPrefix(sourcePath) else { throw TransferError.recursiveDestination }
+        }
+
+        let requested = destinationDirectory.appendingPathComponent(sourceURL.lastPathComponent, isDirectory: sourceValues.isDirectory == true)
+        let destination = fm.fileExists(atPath: requested.path) ? uniqueDestination(for: requested, isDirectory: sourceValues.isDirectory == true) : requested
+        do {
+            if move {
+                do {
+                    try fm.moveItem(at: sourceURL, to: destination)
+                } catch {
+                    try copySafely(sourceURL, to: destination)
+                    try fm.removeItem(at: sourceURL)
+                }
+            } else {
+                try copySafely(sourceURL, to: destination)
+            }
+            return destination
+        } catch { throw TransferError.transferFailed }
+    }
+
+    private static func validateNoSymbolicLinks(in source: URL) throws {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDirectory) else {
+            throw TransferError.missingSource
+        }
+        let values = try source.resourceValues(forKeys: [.isSymbolicLinkKey])
+        guard values.isSymbolicLink != true else { throw TransferError.symbolicLink }
+        guard isDirectory.boolValue else { return }
+        guard let enumerator = FileManager.default.enumerator(at: source, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []) else {
+            throw TransferError.missingSource
+        }
+        while let item = enumerator.nextObject() as? URL {
+            let itemValues = try item.resourceValues(forKeys: [.isSymbolicLinkKey])
+            if itemValues.isSymbolicLink == true { throw TransferError.symbolicLink }
+        }
+    }
+
+    private static func uniqueDestination(for requested: URL, isDirectory: Bool) -> URL {
+        let fm = FileManager.default
+        let ext = isDirectory ? "" : requested.pathExtension
+        let base = ext.isEmpty ? requested.lastPathComponent : requested.deletingPathExtension().lastPathComponent
+        var index = 2
+        while true {
+            let name = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
+            let candidate = requested.deletingLastPathComponent().appendingPathComponent(name, isDirectory: isDirectory)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            index += 1
+        }
+    }
+
+    private static func copySafely(_ source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".atfm-copy-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: source, to: staging)
+        try fm.moveItem(at: staging, to: destination)
     }
 }
