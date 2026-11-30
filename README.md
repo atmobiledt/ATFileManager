@@ -45,7 +45,7 @@ Artifact hiện tại là unsigned IPA. Cần ký bằng provisioning profile h�
 
 The Patch tab now follows the 3105 project/workspace organization:
 - Patch Project records with stable project identity, author metadata, Bundle ID mappings, directory declarations and replacement payload rules.
-- Workspace layout: `Application/<Bundle ID>/...` and `AppGroup/<Group ID>/...`, plus an author-editable `settings.json`.
+- Workspace layout: `Patches/<project name>/<Bundle ID>/...`; App Group folders use their `group.*` identifier directly, matching upstream 3105.
 - Workspace synchronization scans only the project workspace, rejects symbolic links and validates identifiers and relative paths.
 - Local Patch Project Library with native encrypted `.3105` package import/export (AES-GCM, SHA-256, optional PBKDF2 password protection) and automatic workspace materialization on import.
 - Legacy manifest v1 import for write/replace operations; unsupported legacy actions remain available through the original Patch Engine rather than being silently discarded.
