@@ -677,9 +677,18 @@ private struct AT3105WorkspaceContentsView: View {
         List {
             if let root = try? AT3105PatchWorkspace.workspaceURL(for: project) {
                 ForEach(entries, id: \.path) { url in
-                    Button { selected = url } label: {
-                        Label(url.lastPathComponent, systemImage: (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? "folder" : "doc.text")
-                    }.foregroundStyle(.primary)
+                    let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    if isDirectory {
+                        NavigationLink {
+                            AT3105WorkspaceDirectoryBrowser(url: url)
+                        } label: {
+                            Label(url.lastPathComponent, systemImage: "folder")
+                        }
+                    } else {
+                        Button { selected = url } label: {
+                            Label(url.lastPathComponent, systemImage: "doc.text")
+                        }.foregroundStyle(.primary)
+                    }
                 }
                 Text(root.path).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
             }
@@ -700,6 +709,40 @@ private struct AT3105WorkspaceContentsView: View {
     }
 }
 
+private struct AT3105WorkspaceDirectoryBrowser: View {
+    let url: URL
+    @State private var entries: [URL] = []
+    @State private var selected: URL?
+
+    var body: some View {
+        List {
+            ForEach(entries, id: \.path) { item in
+                let isDirectory = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                if isDirectory {
+                    NavigationLink {
+                        AT3105WorkspaceDirectoryBrowser(url: item)
+                    } label: {
+                        Label(item.lastPathComponent, systemImage: "folder")
+                    }
+                } else {
+                    Button { selected = item } label: {
+                        Label(item.lastPathComponent, systemImage: "doc.text")
+                    }.foregroundStyle(.primary)
+                }
+            }
+        }
+        .navigationTitle(url.lastPathComponent)
+        .onAppear(perform: refresh)
+        .sheet(item: Binding(get: { selected.map(WorkspaceURLSelection.init) }, set: { selected = $0?.url })) { selection in
+            AT3105WorkspaceFileEditor(url: selection.url, refresh: refresh)
+        }
+    }
+
+    private func refresh() {
+        entries = ((try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [])) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+}
+
 private struct WorkspaceURLSelection: Identifiable {
     let url: URL
     var id: String { url.path }
@@ -711,6 +754,7 @@ private struct AT3105WorkspaceFileEditor: View {
     let refresh: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var contents = ""
+    @State private var isEditable = false
     @State private var error: String?
 
     var body: some View {
@@ -723,7 +767,7 @@ private struct AT3105WorkspaceFileEditor: View {
                         Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity).padding()
                 } else {
-                    TextEditor(text: $contents).font(.system(.body, design: .monospaced))
+                    if isEditable { TextEditor(text: $contents).font(.system(.body, design: .monospaced)) } else { ContentUnavailableView("Tệp nhị phân", systemImage: "doc", description: Text("Trình soạn thảo văn bản không ghi đè tệp nhị phân.")) }
                 }
             }
             .navigationTitle(url.lastPathComponent)
@@ -736,11 +780,14 @@ private struct AT3105WorkspaceFileEditor: View {
                             refresh()
                             dismiss()
                         } catch let caughtError { error = caughtError.localizedDescription }
-                    }.disabled(url.hasDirectoryPath)
+                    }.disabled(url.hasDirectoryPath || !isEditable)
                 }
             }
             .onAppear {
-                if !url.hasDirectoryPath { contents = (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+                if !url.hasDirectoryPath, let text = try? String(contentsOf: url, encoding: .utf8) {
+                    contents = text
+                    isEditable = true
+                }
             }
             .alert("Không thể lưu", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("Đóng", role: .cancel) {}
