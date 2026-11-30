@@ -47,9 +47,9 @@ The Patch tab now follows the 3105 project/workspace organization:
 - Patch Project records with stable project identity, author metadata, Bundle ID mappings, directory declarations and replacement payload rules.
 - Workspace layout: `Application/<Bundle ID>/...` and `AppGroup/<Group ID>/...`, plus an author-editable `settings.json`.
 - Workspace synchronization scans only the project workspace, rejects symbolic links and validates identifiers and relative paths.
-- Local Patch Project Library with JSON-based `.atpatch` package import/export and automatic workspace materialization on import.
+- Local Patch Project Library with native encrypted `.3105` package import/export (AES-GCM, SHA-256, optional PBKDF2 password protection) and automatic workspace materialization on import.
 - Legacy manifest v1 import for write/replace operations; unsupported legacy actions remain available through the original Patch Engine rather than being silently discarded.
-- The `.atpatch` envelope is ATFileManager's initial project package format and is not yet byte-compatible with 3105's encrypted `.3105` container. Password-protected 3105 package interoperability remains a separate implementation step.
+- The package codec uses the 3105 `3105PATCH\0` binary Property List envelope, schema v1-v3, AES-GCM authenticated encryption, SHA-256 payload digests and PBKDF2-HMAC-SHA256 password wrapping. Existing `.atpatch` JSON packages remain importable for migration.
 
 ## Advanced File Workspace and Patch Engine
 
