@@ -315,7 +315,7 @@ struct FileDetailView: View {
                 preview = String(data: pretty, encoding: .utf8) ?? "Không đọc được JSON."
             default: preview = String(data: data, encoding: .utf8) ?? "Tệp không phải UTF-8."
             }
-        } catch { error = error.localizedDescription }
+        } catch let caughtError { error = caughtError.localizedDescription }
     }
 }
 
