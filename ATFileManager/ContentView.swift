@@ -1068,7 +1068,10 @@ private struct SigningCertificateView: View {
               let manifest = try? PropertyListSerialization.propertyList(from: manifestData, options: [], format: nil) as? [String: Any],
               let fileName = manifest["fileName"] as? String,
               let password = manifest["password"] as? String,
-              !fileName.contains("/"), !fileName.contains("\\\\") else { return }
+              let version = manifest["version"] as? Int, version == 1,
+              let createdAt = manifest["createdAt"] as? Date,
+              Date().timeIntervalSince(createdAt) < 7 * 24 * 60 * 60,
+              fileName == "AltStore-Signing-Certificate.p12" else { return }
         let fileURL = folder.appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         selectedPassword = password
