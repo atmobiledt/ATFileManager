@@ -118,28 +118,28 @@ enum AT3105CompatiblePackageCodec {
 
     static func decode(_ data: Data, contentKey: Data) throws -> Decoded {
         let envelope = try parseEnvelope(data)
-                        throw AT3105PatchProjectError.invalidPackage
-                    }
-                    let plaintext = try open(
-                        envelope.encryptedPayload,
-                        key: contentKey,
-                        aad: payloadAAD(for: envelope.packageID, version: envelope.schemaVersion)
-                    )
-                    let payload = try PropertyListDecoder().decode(Payload.self, from: plaintext)
-                    guard payload.project.id == envelope.packageID,
-                          !payload.project.isPrivate || (envelope.schemaVersion >= 3 && envelope.isPasswordProtected),
-                          payload.replacementDigests.count == payload.project.rules.count else {
-                        throw AT3105PatchProjectError.invalidPackage
-                    }
-                    try validate(payload.project)
-                    for rule in payload.project.rules {
-                        let actual = Data(SHA256.hash(data: rule.replacementData))
-                        guard payload.replacementDigests[rule.id.uuidString] == actual else {
-                            throw AT3105PatchProjectError.invalidPackage
-                        }
-                    }
-                    return Decoded(project: payload.project, contentKey: contentKey)
-        
+        guard contentKey.count == 32, fingerprint(contentKey) == envelope.keyFingerprint else {
+            throw AT3105PatchProjectError.invalidPackage
+        }
+        let plaintext = try open(
+            envelope.encryptedPayload,
+            key: contentKey,
+            aad: payloadAAD(for: envelope.packageID, version: envelope.schemaVersion)
+        )
+        let payload = try PropertyListDecoder().decode(Payload.self, from: plaintext)
+        guard payload.project.id == envelope.packageID,
+              !payload.project.isPrivate || (envelope.schemaVersion >= 3 && envelope.isPasswordProtected),
+              payload.replacementDigests.count == payload.project.rules.count else {
+            throw AT3105PatchProjectError.invalidPackage
+        }
+        try validate(payload.project)
+        for rule in payload.project.rules {
+            let actual = Data(SHA256.hash(data: rule.replacementData))
+            guard payload.replacementDigests[rule.id.uuidString] == actual else {
+                throw AT3105PatchProjectError.invalidPackage
+            }
+        }
+        return Decoded(project: payload.project, contentKey: contentKey)
     }
 
     static func update(_ originalData: Data, project: AT3105PatchProject, contentKey: Data) throws -> Data {
