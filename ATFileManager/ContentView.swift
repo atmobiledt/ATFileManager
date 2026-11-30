@@ -796,9 +796,11 @@ private enum CertificateVault {
               let first = items.first else {
             throw CertificateVaultError.invalidContainer
         }
-        guard let identity = first[kSecImportItemIdentity as String] as? SecIdentity else {
+        guard let identityValue = first[kSecImportItemIdentity as String] else {
             throw CertificateVaultError.missingIdentity
         }
+        // SecIdentity is a Core Foundation type returned by SecPKCS12Import.
+        let identity = identityValue as! SecIdentity
         var certificate: SecCertificate?
         guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
               let certificate else {
