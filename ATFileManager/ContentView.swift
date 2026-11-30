@@ -353,13 +353,23 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section("AT File Manager") {
-                    LabeledContent("Phiên bản", value: "1.3.0")
+                    LabeledContent("Phiên bản", value: "1.4.0")
                     LabeledContent("Yêu cầu", value: "iOS 16 trở lên")
                     Text("Nhập, tìm kiếm, sắp xếp, đổi tên, xem trước và chia sẻ tệp trong vùng lưu trữ riêng.")
                 }
                 Section("Quyền riêng tư và giới hạn") {
-                    Text("Ứng dụng chỉ quản lý dữ liệu do bạn đưa vào vùng Documents riêng. iOS không cho phép ứng dụng tự ý truy cập vùng dữ liệu riêng của ứng dụng khác.")
+                    Text("Ứng dụng chỉ quản lý dữ liệu do bạn đưa vào vùng Documents riêng, Files do bạn chọn và App Group được iOS cấp. iOS không cho phép ứng dụng tự ý truy cập vùng dữ liệu riêng của ứng dụng khác.")
                     Text("Ứng dụng không bỏ qua Activation Lock, không lấy mật khẩu hoặc chứng thư bí mật và không giả mạo pairing record.")
+                }
+                Section("Mã nguồn mở & giấy phép") {
+                    Text("ATFileManager sử dụng một phần mã nguồn được điều chỉnh từ 3105 và được phân phối theo GNU GPL phiên bản 3.0.")
+                    Text("Phần mềm được cung cấp không kèm bất kỳ bảo đảm nào. Bạn có quyền sửa đổi và phân phối lại theo các điều khoản GPL-3.0.")
+                    if let licenseURL = URL(string: "https://github.com/atmobiledt/ATFileManager/blob/main/LICENSE") {
+                        Link("Xem giấy phép GNU GPL-3.0", destination: licenseURL)
+                    }
+                    if let noticesURL = URL(string: "https://github.com/atmobiledt/ATFileManager/blob/main/THIRD_PARTY_NOTICES.md") {
+                        Link("Xem thông báo mã nguồn bên thứ ba", destination: noticesURL)
+                    }
                 }
             }.navigationTitle("Giới thiệu").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
