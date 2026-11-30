@@ -1,0 +1,28 @@
+name: iOS build validation
+
+on:
+  push:
+    branches:
+      - main
+      - feature/altstore-certificate-import
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+      - name: Build iOS Simulator target
+        run: |
+          xcodebuild \
+            -project ATFileManager.xcodeproj \
+            -scheme ATFileManager \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
