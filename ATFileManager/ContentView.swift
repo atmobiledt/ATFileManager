@@ -77,23 +77,24 @@ final class FileStore: ObservableObject {
 struct ContentView: View {
     @StateObject private var store = FileStore()
     @State private var about = false
-    @State private var showGroupExplorer = false
     var body: some View {
-        NavigationStack {
-            BrowserView(folder: store.root, root: true, store: store)
-                .navigationTitle("AT File Manager")
-                .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button { showGroupExplorer = true } label: { Image(systemName: "square.stack.3d.up") }
-                            .accessibilityLabel("App Groups")
+        TabView {
+            NavigationStack {
+                BrowserView(folder: store.root, root: true, store: store)
+                    .navigationTitle("Tệp")
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) {
                         Button { about = true } label: { Image(systemName: "info.circle") }
-                            .accessibilityLabel("Giới thiệu")
-                    }
-                }
-                .sheet(isPresented: $about) { AboutView() }
-                .sheet(isPresented: $showGroupExplorer) { AppGroupExplorerView() }
-        }.tint(.indigo)
+                    }}
+            }.tabItem { Label("Tệp", systemImage: "folder.fill") }
+            NavigationStack { StorageOverviewView(root: store.root) }
+                .tabItem { Label("Lưu trữ", systemImage: "chart.pie.fill") }
+            NavigationStack { AppInformationView() }
+                .tabItem { Label("Ứng dụng", systemImage: "app.badge") }
+            NavigationStack { SystemDiagnosticsView() }
+                .tabItem { Label("Hệ thống", systemImage: "stethoscope") }
+        }
+        .tint(.indigo)
+        .sheet(isPresented: $about) { AboutView() }
     }
 }
 
@@ -557,5 +558,192 @@ private struct AppGroupContainerView: View {
             entries = []
             self.error = error.localizedDescription
         }
+    }
+}
+
+
+struct StorageOverviewView: View {
+    let root: URL
+    @State private var documentsBytes: Int64 = 0
+    @State private var itemCount = 0
+    @State private var showFolderPicker = false
+    @State private var selectedFolder: URL?
+    @State private var folderSummary = "Chưa chọn thư mục"
+    @State private var folderError: String?
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("Phân tích vùng lưu trữ ứng dụng", systemImage: "internaldrive.fill")
+                        .font(.headline)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(ByteCountFormatter.string(fromByteCount: documentsBytes, countStyle: .file))
+                            .font(.system(size: 30, weight: .bold, design: .rounded))
+                        Spacer()
+                        Text("\(itemCount) mục").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: min(Double(documentsBytes) / Double(max(documentsBytes, 100_000_000)), 1))
+                    Text(root.path).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                }.padding(.vertical, 8)
+            }
+            Section("Phân tích thư mục được bạn cấp quyền") {
+                Button { showFolderPicker = true } label: {
+                    Label("Chọn thư mục trong Files", systemImage: "folder.badge.plus")
+                }
+                if let selectedFolder {
+                    Text(selectedFolder.lastPathComponent).font(.subheadline.weight(.semibold))
+                    Text(folderSummary).font(.caption).foregroundStyle(.secondary)
+                    Text(selectedFolder.path).font(.caption2).foregroundStyle(.tertiary).textSelection(.enabled)
+                } else {
+                    Text("Chỉ đọc nội dung thư mục bạn chủ động chọn bằng bộ chọn tệp của iOS.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let folderError { Text(folderError).font(.caption).foregroundStyle(.red) }
+            }
+            Section("Phạm vi quét") {
+                Label("Documents và dữ liệu trong sandbox của ATFileManager", systemImage: "checkmark.shield")
+                Label("Thư mục ngoài: chỉ sau khi người dùng chọn", systemImage: "hand.tap")
+                Label("Không tự quét sandbox ứng dụng khác", systemImage: "lock.fill")
+            }
+        }
+        .navigationTitle("Lưu trữ")
+        .toolbar { ToolbarItem(placement: .topBarTrailing) {
+            Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
+        }}
+        .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                selectedFolder = url
+                do {
+                    let report = try Self.measure(url)
+                    folderSummary = "\(report.1) mục • \(ByteCountFormatter.string(fromByteCount: report.0, countStyle: .file))"
+                    folderError = nil
+                } catch { folderError = error.localizedDescription }
+            case .failure(let error): folderError = error.localizedDescription
+            }
+        }
+        .onAppear(perform: refresh)
+    }
+
+    private func refresh() {
+        let report = (try? Self.measure(root)) ?? (0, 0)
+        documentsBytes = report.0
+        itemCount = report.1
+    }
+
+    private static func measure(_ folder: URL) throws -> (Int64, Int) {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey]
+        guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+            throw NSError(domain: "ATFileManager.Storage", code: 1, userInfo: [NSLocalizedDescriptionKey: "Không thể duyệt thư mục này."])
+        }
+        var bytes: Int64 = 0
+        var count = 0
+        for case let url as URL in enumerator {
+            count += 1
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            bytes += Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0)
+        }
+        return (bytes, count)
+    }
+}
+
+struct AppInformationView: View {
+    private var bundle = Bundle.main
+    private var appName: String { bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "ATFileManager" }
+    private var version: String { bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
+    private var build: String { bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
+    private var bundleID: String { bundle.bundleIdentifier ?? "—" }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    Image(systemName: "app.fill").font(.system(size: 34)).foregroundStyle(.indigo)
+                        .frame(width: 62, height: 62).background(Color.indigo.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(appName).font(.headline)
+                        Text("Thông tin ứng dụng đang chạy").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical, 6)
+            }
+            Section("Định danh và phiên bản") {
+                LabeledContent("Bundle ID", value: bundleID)
+                LabeledContent("Phiên bản", value: version)
+                LabeledContent("Build", value: build)
+                LabeledContent("Nền tảng", value: UIDevice.current.systemName)
+                LabeledContent("Phiên bản hệ điều hành", value: UIDevice.current.systemVersion)
+                LabeledContent("Thiết bị", value: UIDevice.current.model)
+            }
+            Section("Quyền và dữ liệu") {
+                LabeledContent("Documents", value: "Có quyền")
+                LabeledContent("App Groups", value: "Theo entitlement")
+                LabeledContent("Dữ liệu ứng dụng khác", value: "Không được iOS cấp")
+                NavigationLink {
+                    AppGroupExplorerView()
+                } label: { Label("Khám phá App Groups", systemImage: "square.stack.3d.up") }
+            }
+            Section {
+                Text("iOS không cung cấp API công khai để liệt kê toàn bộ ứng dụng đã cài hoặc đọc dữ liệu riêng của chúng. Màn hình này hiển thị metadata của chính ATFileManager và các vùng chia sẻ được cấp quyền.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Ứng dụng")
+    }
+}
+
+struct SystemDiagnosticsView: View {
+    private let fileManager = FileManager.default
+    private var jailbreakSignals: [String] {
+        ["/var/jb", "/Applications/Sileo.app", "/Applications/Cydia.app", "/usr/bin/ssh"]
+            .filter { fileManager.fileExists(atPath: $0) }
+    }
+    private var isSimulator: Bool {
+        #if targetEnvironment(simulator)
+        true
+        #else
+        false
+        #endif
+    }
+
+    var body: some View {
+        List {
+            Section("Môi trường chạy") {
+                LabeledContent("Thiết bị", value: isSimulator ? "Simulator" : "Thiết bị iOS")
+                LabeledContent("iOS", value: UIDevice.current.systemVersion)
+                LabeledContent("Kiến trúc", value: "(MemoryLayout<Int>.size * 8)-bit")
+                LabeledContent("Jailbreak", value: jailbreakSignals.isEmpty ? "Chưa phát hiện dấu hiệu" : "Có dấu hiệu (không xác minh)")
+                if !jailbreakSignals.isEmpty {
+                    ForEach(jailbreakSignals, id: \.self) { path in
+                        Text(path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section("Quyền truy cập") {
+                Label("Sandbox ứng dụng: khả dụng", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Label("Thư mục Files: cần người dùng chọn", systemImage: "hand.tap")
+                Label("App Groups: cần entitlement hợp lệ", systemImage: "square.stack.3d.up")
+                Label("Root / dữ liệu app khác: không mặc định", systemImage: "lock.fill")
+            }
+            Section("Công cụ") {
+                NavigationLink { AppGroupExplorerView() } label: { Label("App Group Explorer", systemImage: "square.stack.3d.up") }
+                Button { UIPasteboard.general.string = diagnosticText } label: {
+                    Label("Sao chép báo cáo chẩn đoán", systemImage: "doc.on.doc")
+                }
+            }
+            Section("Lưu ý an toàn") {
+                Text("Chế độ dual nhận diện dấu hiệu jailbreak để hiển thị chẩn đoán, nhưng không tự nâng quyền, không khai thác lỗ hổng và không đọc trái phép dữ liệu ứng dụng khác. Tính năng mở rộng chỉ hoạt động với dữ liệu bạn sở hữu hoặc được cấp quyền.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Hệ thống")
+    }
+
+    private var diagnosticText: String {
+        ["ATFileManager Diagnostics", "iOS: \(UIDevice.current.systemVersion)", "Device: \(UIDevice.current.model)",
+         "Jailbreak signals: \(jailbreakSignals.joined(separator: ", "))"].joined(separator: "\n")
     }
 }
