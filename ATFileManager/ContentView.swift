@@ -1,3 +1,11 @@
+/*
+ ATFileManager — iOS file workspace and authorized patch manager.
+ Modified on 2026-11-30 for the 3105 integration.
+ Includes adapted GPL-3.0 file-transfer logic from YangJiiii/3105.
+ See LICENSE and THIRD_PARTY_NOTICES.md for license and attribution.
+ Distributed under GNU GPL version 3.0; provided WITHOUT ANY WARRANTY.
+*/
+
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
