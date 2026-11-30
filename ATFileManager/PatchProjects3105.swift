@@ -209,6 +209,7 @@ enum AT3105PatchWorkspace {
     }
 
     static func validate(_ project: AT3105PatchProject) throws {
+        try AT3105CompatiblePackageCodec.validate(project)
         let name = project.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), name.utf8.count <= 120 else {
             throw AT3105PatchProjectError.invalidName
