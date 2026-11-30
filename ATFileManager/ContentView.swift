@@ -450,11 +450,12 @@ struct AppGroupExplorerView: View {
 
                 Section("Container truy cập được") {
                     if scanner.groups.isEmpty {
-                        ContentUnavailableView(
-                            "Chưa tìm thấy App Group",
-                            systemImage: "folder.badge.questionmark",
-                            description: Text("Không có identifier đã cấu hình hoặc iOS chưa cấp quyền container.")
-                        )
+                        VStack(spacing: 8) {
+                            Image(systemName: "folder.badge.questionmark").font(.title2).foregroundStyle(.secondary)
+                            Text("Chưa tìm thấy App Group").font(.subheadline.weight(.medium))
+                            Text("Không có identifier đã cấu hình hoặc iOS chưa cấp quyền container.")
+                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 14)
                     } else {
                         ForEach(scanner.groups) { group in
                             NavigationLink {
@@ -470,8 +471,8 @@ struct AppGroupExplorerView: View {
                 }
 
                 Section("Chẩn đoán") {
-                    ForEach(Array(scanner.diagnostics.enumerated()), id: \.offset) { _, note in
-                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    ForEach(Array(scanner.diagnostics.enumerated()), id: \.offset) { item in
+                        Text(item.element).font(.caption).foregroundStyle(.secondary)
                     }
                     Text("Lần quét: \(scanner.lastScan.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption2).foregroundStyle(.tertiary)
@@ -514,7 +515,10 @@ private struct AppGroupContainerView: View {
                 if let error {
                     Text(error).foregroundStyle(.secondary)
                 } else if entries.isEmpty {
-                    ContentUnavailableView("Container trống", systemImage: "folder")
+                    VStack(spacing: 8) {
+                        Image(systemName: "folder").font(.title2).foregroundStyle(.secondary)
+                        Text("Container trống").font(.subheadline).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 14)
                 } else {
                     ForEach(entries, id: \.standardizedFileURL.path) { url in
                         HStack(spacing: 10) {
