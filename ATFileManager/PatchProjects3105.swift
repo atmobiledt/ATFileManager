@@ -331,7 +331,15 @@ final class AT3105PatchProjectStore: ObservableObject {
     @Published private(set) var busy = false
 
     private var libraryURL: URL? {
-        try? AT3105PatchWorkspace.patchesRoot().appendingPathComponent(".Library", isDirectory: true)
+        guard let support = try? FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ) else { return nil }
+        let root = support.appendingPathComponent("PatchProjects", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
     }
 
     init() { reload() }
