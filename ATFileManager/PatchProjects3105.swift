@@ -298,7 +298,18 @@ final class AT3105PatchProjectStore: ObservableObject {
                 }
                 return (try? AT3105CompatiblePackageCodec.decode(data, password: nil))?.project
             }
-            return try? AT3105PatchWorkspace.decodePackage(data)
+            if let legacy = try? AT3105PatchWorkspace.decodePackage(data) {
+                if url.pathExtension.lowercased() == "atpatch" {
+                    let migratedURL = libraryURL.appendingPathComponent(legacy.id.uuidString + ".3105")
+                    if !FileManager.default.fileExists(atPath: migratedURL.path),
+                       let migratedData = try? AT3105CompatiblePackageCodec.encode(project: legacy, password: nil) {
+                        try? migratedData.write(to: migratedURL, options: .atomic)
+                    }
+                    try? FileManager.default.removeItem(at: url)
+                }
+                return legacy
+            }
+            return nil
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -397,6 +408,7 @@ final class AT3105PatchProjectStore: ObservableObject {
             if let libraryURL {
                 let packageURL = libraryURL.appendingPathComponent(project.id.uuidString + ".3105")
                 try? FileManager.default.removeItem(at: packageURL)
+                try? FileManager.default.removeItem(at: libraryURL.appendingPathComponent(project.id.uuidString + ".atpatch"))
             }
             AT3105ContentKeyStore.delete(packageID: project.id)
             reload()
