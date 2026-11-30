@@ -40,3 +40,18 @@ Artifact hiện tại là unsigned IPA. Cần ký bằng provisioning profile h�
 - ATFileManager chỉ truy cập Documents riêng, vị trí Files do người dùng chọn và App Group được cấp trong entitlement/provisioning profile.
 - Nhập chứng chỉ không tự cấp entitlement, không tự ký/cài ứng dụng và không điều khiển AltStore. AltStore vẫn chịu trách nhiệm ký và cài IPA.
 - Không khai thác sandbox, không nâng quyền root, không bỏ qua Activation Lock và không giả mạo pairing record.
+
+## Advanced File Workspace and Patch Engine
+
+The 3105-inspired first phase adds:
+- Documents and entitled App Group workspace switching.
+- Hidden-file visibility, search, persistent favorites, metadata inspection and multi-file import.
+- Copy/move between the app's own Documents and its authorized App Group, with symbolic-link rejection and collision-safe staging.
+- JSON patch manifest schema v1 with write, replace, delete, recursive JSON merge and recursive plist merge.
+- Per-file snapshots, SHA-256 post-apply verification and guarded rollback that refuses to overwrite files changed after patching.
+
+See [Patch Manifest documentation](docs/PATCH_MANIFEST.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Licensing
+
+ATFileManager incorporates selected adapted file-transfer logic from [YangJiiii/3105](https://github.com/YangJiiii/3105), licensed under GPL-3.0. The repository is therefore distributed under GPL-3.0; see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The 3105 exploit, sandbox-escape, anti-detection and privileged container-access components are not included.

@@ -1,7 +1,16 @@
+/*
+ ATFileManager — iOS file workspace and authorized patch manager.
+ Modified on 2026-11-30 for the 3105 integration.
+ Includes adapted GPL-3.0 file-transfer logic from YangJiiii/3105.
+ See LICENSE and THIRD_PARTY_NOTICES.md for license and attribution.
+ Distributed under GNU GPL version 3.0; provided WITHOUT ANY WARRANTY.
+*/
+
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import Security
+import CryptoKit
 
 private extension Notification.Name {
     static let atIncomingPKCS12 = Notification.Name("ATFileManager.IncomingPKCS12")
@@ -66,9 +75,7 @@ final class FileStore: ObservableObject {
         catch { message = error.localizedDescription }
     }
     private func validName(_ raw: String) -> String? {
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"), !name.contains(":") else { return nil }
-        return name
+        return try? AT3105FileTransfer.validatedName(raw)
     }
     private func uniqueURL(_ name: String, in folder: URL) -> URL {
         let first = folder.appendingPathComponent(name)
@@ -96,6 +103,10 @@ struct ContentView: View {
                         Button { about = true } label: { Image(systemName: "info.circle") }
                     }}
             }.tabItem { Label("Tệp", systemImage: "folder.fill") }
+            NavigationStack { AdvancedWorkspaceView() }
+                .tabItem { Label("Không gian", systemImage: "square.grid.2x2") }
+            NavigationStack { PatchEngineView() }
+                .tabItem { Label("Patch", systemImage: "wrench.and.screwdriver") }
             NavigationStack { StorageOverviewView(root: store.root) }
                 .tabItem { Label("Lưu trữ", systemImage: "chart.pie.fill") }
             NavigationStack { AppInformationView() }
@@ -350,13 +361,23 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section("AT File Manager") {
-                    LabeledContent("Phiên bản", value: "1.3.0")
+                    LabeledContent("Phiên bản", value: "1.4.0")
                     LabeledContent("Yêu cầu", value: "iOS 16 trở lên")
                     Text("Nhập, tìm kiếm, sắp xếp, đổi tên, xem trước và chia sẻ tệp trong vùng lưu trữ riêng.")
                 }
                 Section("Quyền riêng tư và giới hạn") {
-                    Text("Ứng dụng chỉ quản lý dữ liệu do bạn đưa vào vùng Documents riêng. iOS không cho phép ứng dụng tự ý truy cập vùng dữ liệu riêng của ứng dụng khác.")
+                    Text("Ứng dụng chỉ quản lý dữ liệu do bạn đưa vào vùng Documents riêng, Files do bạn chọn và App Group được iOS cấp. iOS không cho phép ứng dụng tự ý truy cập vùng dữ liệu riêng của ứng dụng khác.")
                     Text("Ứng dụng không bỏ qua Activation Lock, không lấy mật khẩu hoặc chứng thư bí mật và không giả mạo pairing record.")
+                }
+                Section("Mã nguồn mở & giấy phép") {
+                    Text("ATFileManager sử dụng một phần mã nguồn được điều chỉnh từ 3105 và được phân phối theo GNU GPL phiên bản 3.0.")
+                    Text("Phần mềm được cung cấp không kèm bất kỳ bảo đảm nào. Bạn có quyền sửa đổi và phân phối lại theo các điều khoản GPL-3.0.")
+                    if let licenseURL = URL(string: "https://github.com/atmobiledt/ATFileManager/blob/main/LICENSE") {
+                        Link("Xem giấy phép GNU GPL-3.0", destination: licenseURL)
+                    }
+                    if let noticesURL = URL(string: "https://github.com/atmobiledt/ATFileManager/blob/main/THIRD_PARTY_NOTICES.md") {
+                        Link("Xem thông báo mã nguồn bên thứ ba", destination: noticesURL)
+                    }
                 }
             }.navigationTitle("Giới thiệu").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
@@ -1115,4 +1136,608 @@ private struct SigningCertificateView: View {
 private struct ImportFileReference: Identifiable {
     let url: URL
     var id: String { url.absoluteString }
+}
+
+private enum WorkspaceRoot: String, CaseIterable, Identifiable {
+    case documents = "Documents"
+    case appGroup = "App Group"
+    var id: String { rawValue }
+}
+
+private struct WorkspaceEntry: Identifiable {
+    let url: URL
+    let isDirectory: Bool
+    let size: Int64
+    let modified: Date?
+    var id: String { url.standardizedFileURL.path }
+    var name: String { url.lastPathComponent }
+}
+
+struct AdvancedWorkspaceView: View {
+    @State private var rootChoice: WorkspaceRoot = .documents
+    @State private var showHidden = false
+    @State private var favoritesOnly = false
+    @State private var query = ""
+    @State private var entries: [WorkspaceEntry] = []
+    @State private var favorites = Set(UserDefaults.standard.stringArray(forKey: "ATFileManager.Favorites") ?? [])
+    @State private var selectedEntry: WorkspaceEntry?
+    @State private var message: String?
+    @State private var importing = false
+    @State private var pendingMove: WorkspaceEntry?
+    @State private var confirmingMove = false
+    private let groupID = "group.com.atmobiledt.ATFileManager"
+
+    private var rootURL: URL? {
+        rootChoice == .documents
+            ? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            : FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+    }
+    private var filtered: [WorkspaceEntry] {
+        entries.filter { (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) &&
+            (!favoritesOnly || favorites.contains($0.id)) }
+    }
+
+    var body: some View {
+        List {
+            Section("Workspace") {
+                Picker("Vùng lưu trữ", selection: $rootChoice) {
+                    ForEach(WorkspaceRoot.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                Toggle("Hiển thị tệp ẩn", isOn: $showHidden)
+                Toggle("Chỉ mục yêu thích", isOn: $favoritesOnly)
+                if rootChoice == .appGroup && rootURL == nil {
+                    Label("iOS chưa cấp App Group container. Kiểm tra entitlement và provisioning profile.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Text("Chỉ hiển thị Documents hoặc App Group được iOS cấp; không quét sandbox ứng dụng khác.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Section("Nội dung") {
+                HStack {
+                    Text("\(filtered.count) mục")
+                    Spacer()
+                    Button { importing = true } label: { Label("Nhập", systemImage: "square.and.arrow.down") }
+                }
+                ForEach(filtered) { entry in
+                    HStack(spacing: 10) {
+                        Image(systemName: entry.isDirectory ? "folder.fill" : "doc")
+                            .foregroundStyle(entry.isDirectory ? .blue : .indigo).frame(width: 28)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.name).lineLimit(1)
+                            Text(entry.isDirectory ? "Thư mục" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button { toggleFavorite(entry) } label: {
+                            Image(systemName: favorites.contains(entry.id) ? "star.fill" : "star")
+                                .foregroundStyle(favorites.contains(entry.id) ? .yellow : .secondary)
+                        }.buttonStyle(.plain)
+                        Button { selectedEntry = entry } label: { Image(systemName: "info.circle") }.buttonStyle(.plain)
+                    }
+                    .contextMenu {
+                        if !entry.isDirectory { ShareLink(item: entry.url) { Label("Chia sẻ", systemImage: "square.and.arrow.up") } }
+                        Button { toggleFavorite(entry) } label: { Label("Yêu thích", systemImage: "star") }
+                        Button { transfer(entry, move: false) } label: { Label("Sao chép sang vùng còn lại", systemImage: "doc.on.doc") }
+                        Button(role: .destructive) { pendingMove = entry; confirmingMove = true } label: {
+                            Label("Di chuyển sang vùng còn lại", systemImage: "folder")
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("File Workspace")
+        .searchable(text: $query, prompt: "Tìm trong vùng đã cấp quyền")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { refresh() } label: { Image(systemName: "arrow.clockwise") }.disabled(rootURL == nil)
+            }
+        }
+        .onAppear(perform: refresh)
+        .onChange(of: rootChoice) { _ in refresh() }
+        .onChange(of: showHidden) { _ in refresh() }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard let destination = rootURL else { return }
+            switch result {
+            case .success(let urls):
+                var failures: [String] = []
+                for source in urls {
+                    let access = source.startAccessingSecurityScopedResource()
+                    defer { if access { source.stopAccessingSecurityScopedResource() } }
+                    do { try FileManager.default.copyItem(at: source, to: uniqueDestination(for: source.lastPathComponent, in: destination)) }
+                    catch { failures.append("\(source.lastPathComponent): \(error.localizedDescription)") }
+                }
+                refresh()
+                if !failures.isEmpty { message = failures.joined(separator: "\n") }
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
+        .sheet(item: $selectedEntry) { entry in
+            NavigationStack {
+                List {
+                    LabeledContent("Tên", value: entry.name)
+                    LabeledContent("Loại", value: entry.isDirectory ? "Thư mục" : entry.url.pathExtension.uppercased())
+                    LabeledContent("Dung lượng", value: ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
+                    LabeledContent("Sửa đổi", value: entry.modified?.formatted(date: .abbreviated, time: .shortened) ?? "Không rõ")
+                    LabeledContent("Đường dẫn", value: entry.url.path).textSelection(.enabled)
+                    if !entry.isDirectory { ShareLink(item: entry.url) { Label("Chia sẻ tệp", systemImage: "square.and.arrow.up") } }
+                }
+                .navigationTitle("Thông tin mục")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Đóng") { selectedEntry = nil } } }
+            }
+        }
+        .confirmationDialog("Di chuyển mục sang vùng lưu trữ còn lại?", isPresented: $confirmingMove, titleVisibility: .visible) {
+            Button("Di chuyển", role: .destructive) {
+                if let pendingMove { transfer(pendingMove, move: true) }
+                pendingMove = nil
+            }
+            Button("Hủy", role: .cancel) { pendingMove = nil }
+        } message: { Text("Nguồn sẽ bị xóa sau khi bản sao ở vùng đích được tạo thành công.") }
+        .alert("Thông báo", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("Đóng", role: .cancel) { message = nil }
+        } message: { Text(message ?? "") }
+    }
+
+    private func refresh() {
+        guard let root = rootURL else { entries = []; return }
+        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: options)) ?? []
+        entries = urls.map { url in
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+            return WorkspaceEntry(url: url, isDirectory: values?.isDirectory ?? false, size: Int64(values?.fileSize ?? 0), modified: values?.contentModificationDate)
+        }.sorted {
+            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    private func transfer(_ entry: WorkspaceEntry, move: Bool) {
+        let destination: URL?
+        if rootChoice == .documents {
+            destination = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        } else {
+            destination = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        }
+        guard let destination else { message = "iOS chưa cấp vùng đích App Group."; return }
+        do {
+            let result = try AT3105FileTransfer.transferItem(at: entry.url, into: destination, move: move)
+            message = "\(move ? "Đã di chuyển" : "Đã sao chép") đến \(result.lastPathComponent)"
+            refresh()
+        } catch { message = error.localizedDescription }
+    }
+
+    private func toggleFavorite(_ entry: WorkspaceEntry) {
+        if favorites.contains(entry.id) { favorites.remove(entry.id) } else { favorites.insert(entry.id) }
+        UserDefaults.standard.set(Array(favorites), forKey: "ATFileManager.Favorites")
+    }
+
+    private func uniqueDestination(for name: String, in folder: URL) -> URL {
+        let initial = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: initial.path) else { return initial }
+        let base = initial.deletingPathExtension().lastPathComponent
+        let ext = initial.pathExtension
+        var candidate: URL
+        repeat {
+            let suffix = String(UUID().uuidString.prefix(8))
+            candidate = folder.appendingPathComponent(ext.isEmpty ? "\(base)-\(suffix)" : "\(base)-\(suffix).\(ext)")
+        } while FileManager.default.fileExists(atPath: candidate.path)
+        return candidate
+    }
+}
+
+
+private struct ATPatchManifest: Decodable {
+    let schemaVersion: Int
+    let name: String
+    let operations: [ATPatchOperation]
+}
+private struct ATPatchOperation: Decodable {
+    let action: String
+    let path: String
+    let contentBase64: String?
+}
+private struct ATPatchSnapshot: Codable {
+    let path: String
+    let existed: Bool
+    let contentBase64: String?
+    let appliedDigest: String?
+}
+private struct ATPatchBackup: Codable {
+    let schemaVersion: Int
+    let patchName: String
+    let createdAt: Date
+    let targetKind: String
+    let targetRootPath: String
+    let snapshots: [ATPatchSnapshot]
+}
+
+private enum ATPatchError: LocalizedError {
+    case invalidManifest(String), unsafePath(String), unsupportedObject(String), invalidPayload(String), targetUnavailable
+    var errorDescription: String? {
+        switch self {
+        case .invalidManifest(let reason): return "Patch manifest không hợp lệ: \(reason)"
+        case .unsafePath(let path): return "Đường dẫn không an toàn: \(path)"
+        case .unsupportedObject(let path): return "Không hỗ trợ thư mục hoặc symbolic link: \(path)"
+        case .invalidPayload(let path): return "Payload không hợp lệ hoặc vượt giới hạn: \(path)"
+        case .targetUnavailable: return "Vùng đích không còn khả dụng hoặc đã thay đổi."
+        }
+    }
+}
+
+private enum ATPatchEngine {
+    static func apply(manifestURL: URL, targetRoot: URL, targetKind: String, backupDirectory: URL) throws -> URL {
+        let access = manifestURL.startAccessingSecurityScopedResource()
+        defer { if access { manifestURL.stopAccessingSecurityScopedResource() } }
+        let manifestData = try Data(contentsOf: manifestURL)
+        guard manifestData.count <= 20 * 1024 * 1024,
+              let manifest = try? JSONDecoder().decode(ATPatchManifest.self, from: manifestData),
+              manifest.schemaVersion == 1,
+              !manifest.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !manifest.operations.isEmpty, manifest.operations.count <= 500 else {
+            throw ATPatchError.invalidManifest("Cần schemaVersion=1, name và 1–500 operations; tối đa 20 MB.")
+        }
+        guard FileManager.default.fileExists(atPath: targetRoot.path) else { throw ATPatchError.targetUnavailable }
+
+        var snapshots: [ATPatchSnapshot] = []
+        var seen = Set<String>()
+        do {
+            for operation in manifest.operations {
+                let target = try safeTarget(operation.path, under: targetRoot)
+                guard seen.insert(operation.path).inserted else {
+                    throw ATPatchError.invalidManifest("Đường dẫn trùng lặp: \(operation.path)")
+                }
+                try rejectSymlinkAncestors(of: target, under: targetRoot)
+                let exists = FileManager.default.fileExists(atPath: target.path)
+                var originalData: Data?
+                if exists {
+                    let values = try target.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard values.isDirectory != true, values.isSymbolicLink != true else {
+                        throw ATPatchError.unsupportedObject(operation.path)
+                    }
+                    originalData = try Data(contentsOf: target)
+                    guard originalData!.count <= 20 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
+                }
+                snapshots.append(ATPatchSnapshot(path: operation.path, existed: exists,
+                    contentBase64: originalData?.base64EncodedString(), appliedDigest: nil))
+                try execute(operation, at: target)
+                let appliedDigest: String?
+                if FileManager.default.fileExists(atPath: target.path) {
+                    appliedDigest = digest(try Data(contentsOf: target))
+                } else {
+                    appliedDigest = nil
+                }
+                snapshots[snapshots.count - 1] = ATPatchSnapshot(path: operation.path, existed: exists,
+                    contentBase64: originalData?.base64EncodedString(), appliedDigest: appliedDigest)
+            }
+
+            try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+            let backup = ATPatchBackup(schemaVersion: 1, patchName: manifest.name, createdAt: Date(),
+                                       targetKind: targetKind, targetRootPath: targetRoot.standardizedFileURL.path,
+                                       snapshots: snapshots)
+            let backupURL = backupDirectory.appendingPathComponent("patch-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json")
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(backup).write(to: backupURL, options: .atomic)
+            return backupURL
+        } catch {
+            restore(snapshots, under: targetRoot)
+            throw error
+        }
+    }
+
+    static func rollbackLatest(in backupDirectory: URL, targetRoot: URL, targetKind: String) throws -> String {
+        let files = (try? FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        guard let latest = files.filter({ $0.pathExtension.lowercased() == "json" }).sorted(by: {
+            ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >
+            ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+        }).first else { throw ATPatchError.invalidManifest("Chưa có snapshot để khôi phục.") }
+        let backup = try JSONDecoder().decode(ATPatchBackup.self, from: Data(contentsOf: latest))
+        guard backup.schemaVersion == 1, backup.targetKind == targetKind,
+              backup.targetRootPath == targetRoot.standardizedFileURL.path else { throw ATPatchError.targetUnavailable }
+        // Refuse to overwrite edits made after patch application.
+        for snapshot in backup.snapshots {
+            let target = try safeTarget(snapshot.path, under: targetRoot)
+            let existsNow = FileManager.default.fileExists(atPath: target.path)
+            if let expected = snapshot.appliedDigest {
+                guard existsNow, digest(try Data(contentsOf: target)) == expected else {
+                    throw ATPatchError.invalidManifest("Tệp đã thay đổi sau khi áp dụng: \(snapshot.path). Không rollback để tránh mất dữ liệu.")
+                }
+            } else if existsNow {
+                throw ATPatchError.invalidManifest("Đích đã được tạo hoặc thay đổi sau khi áp dụng: \(snapshot.path). Không rollback.")
+            }
+        }
+        restore(backup.snapshots, under: targetRoot)
+        try FileManager.default.removeItem(at: latest)
+        return backup.patchName
+    }
+
+    private static func safeTarget(_ relativePath: String, under root: URL) throws -> URL {
+        guard !relativePath.isEmpty, relativePath.utf8.count <= 1024,
+              !relativePath.hasPrefix("/"), !relativePath.contains("\\"),
+              !relativePath.contains("\0") else { throw ATPatchError.unsafePath(relativePath) }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.isEmpty, components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw ATPatchError.unsafePath(relativePath)
+        }
+        let target = components.reduce(root) { $0.appendingPathComponent(String($1)) }.standardizedFileURL
+        let prefix = root.standardizedFileURL.path + "/"
+        guard target.path.hasPrefix(prefix) else { throw ATPatchError.unsafePath(relativePath) }
+        return target
+    }
+
+    private static func rejectSymlinkAncestors(of target: URL, under root: URL) throws {
+        var current = root.standardizedFileURL
+        let relative = target.path.replacingOccurrences(of: root.standardizedFileURL.path + "/", with: "")
+        for component in relative.split(separator: "/") {
+            current.appendPathComponent(String(component))
+            if FileManager.default.fileExists(atPath: current.path) {
+                let values = try current.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if values.isSymbolicLink == true { throw ATPatchError.unsupportedObject(current.path) }
+            }
+        }
+    }
+
+    private static func execute(_ operation: ATPatchOperation, at target: URL) throws {
+        let manager = FileManager.default
+        switch operation.action {
+        case "write", "replace":
+            guard let encoded = operation.contentBase64, let data = Data(base64Encoded: encoded),
+                  data.count <= 20 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: target, options: .atomic)
+        case "delete":
+            if manager.fileExists(atPath: target.path) { try manager.removeItem(at: target) }
+        case "mergeJSON", "mergePlist":
+            guard let encoded = operation.contentBase64, let patchData = Data(base64Encoded: encoded),
+                  patchData.count <= 5 * 1024 * 1024 else { throw ATPatchError.invalidPayload(operation.path) }
+            let targetExists = manager.fileExists(atPath: target.path)
+            let baseObject: Any
+            let patchObject: Any
+            if operation.action == "mergeJSON" {
+                baseObject = targetExists ? try JSONSerialization.jsonObject(with: Data(contentsOf: target)) : [String: Any]()
+                patchObject = try JSONSerialization.jsonObject(with: patchData)
+            } else {
+                baseObject = targetExists ? try PropertyListSerialization.propertyList(from: Data(contentsOf: target), options: [], format: nil) : [String: Any]()
+                patchObject = try PropertyListSerialization.propertyList(from: patchData, options: [], format: nil)
+            }
+            guard let base = baseObject as? [String: Any], let patch = patchObject as? [String: Any] else {
+                throw ATPatchError.invalidPayload(operation.path)
+            }
+            let merged = merge(base, with: patch)
+            let output: Data
+            if operation.action == "mergeJSON" {
+                output = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+            } else {
+                output = try PropertyListSerialization.data(fromPropertyList: merged, format: .xml, options: 0)
+            }
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try output.write(to: target, options: .atomic)
+        default:
+            throw ATPatchError.invalidManifest("Action không hỗ trợ: \(operation.action)")
+        }
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func merge(_ base: [String: Any], with patch: [String: Any]) -> [String: Any] {
+        var result = base
+        for (key, value) in patch {
+            if let incoming = value as? [String: Any], let current = result[key] as? [String: Any] {
+                result[key] = merge(current, with: incoming)
+            } else { result[key] = value }
+        }
+        return result
+    }
+
+    private static func restore(_ snapshots: [ATPatchSnapshot], under root: URL) {
+        for snapshot in snapshots.reversed() {
+            guard let target = try? safeTarget(snapshot.path, under: root) else { continue }
+            if snapshot.existed, let encoded = snapshot.contentBase64, let data = Data(base64Encoded: encoded) {
+                try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: target, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: target)
+            }
+        }
+    }
+}
+
+struct PatchEngineView: View {
+    @State private var manifestURL: URL?
+    @State private var importing = false
+    @State private var confirmingApply = false
+    @State private var confirmingRollback = false
+    @State private var targetKind = "Documents"
+    @State private var message: String?
+    @State private var lastBackup: String?
+    private let groupID = "group.com.atmobiledt.ATFileManager"
+    private var targetRoot: URL? {
+        targetKind == "Documents"
+            ? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            : FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+    }
+    private var backupDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("PatchBackups", isDirectory: true)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Label("Patch Engine", systemImage: "wrench.and.screwdriver.fill").font(.headline)
+                Text("Áp dụng gói JSON có kiểm soát lên Documents hoặc App Group được cấp entitlement. Mỗi lần chạy tạo snapshot để rollback.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Gói patch") {
+                Button { importing = true } label: { Label("Chọn manifest JSON", systemImage: "doc.badge.plus") }
+                if let manifestURL { LabeledContent("Đã chọn", value: manifestURL.lastPathComponent) }
+                Text("Schema v1; hỗ trợ write, replace, delete, mergeJSON và mergePlist. Nội dung được nhúng dưới dạng Base64.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Section("Vùng đích") {
+                Picker("Áp dụng vào", selection: $targetKind) {
+                    Text("Documents").tag("Documents")
+                    Text("App Group").tag("App Group")
+                }
+                if targetKind == "App Group" && targetRoot == nil {
+                    Label("App Group chưa được iOS cấp cho ứng dụng.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).font(.caption)
+                }
+                Text(targetRoot?.path ?? "Không khả dụng").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Section("Thực thi") {
+                Button { confirmingApply = true } label: { Label("Kiểm tra và áp dụng patch", systemImage: "play.fill") }
+                    .disabled(manifestURL == nil || targetRoot == nil)
+                Button(role: .destructive) { confirmingRollback = true } label: {
+                    Label("Rollback bản gần nhất", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!FileManager.default.fileExists(atPath: backupDirectory.path))
+                if let lastBackup { Text("Backup gần nhất: \(lastBackup)").font(.caption).foregroundStyle(.secondary) }
+            }
+            Section("Giới hạn") {
+                Text("Không có quyền truy cập workspace của ứng dụng khác. Không hỗ trợ kernel exploit, sandbox escape, symlink traversal hoặc ghi ngoài vùng đích.")
+                Text("App Group cần được cấp cho cả ứng dụng và đối tác trong provisioning profile cùng Team ID.")
+            }
+        }
+        .navigationTitle("Patch Engine")
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls): manifestURL = urls.first
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Áp dụng patch vào \(targetKind)?", isPresented: $confirmingApply, titleVisibility: .visible) {
+            Button("Áp dụng và tạo backup") { applyPatch() }
+            Button("Hủy", role: .cancel) {}
+        } message: { Text("Các tệp đích có thể được tạo, thay thế, hợp nhất hoặc xóa. Có thể rollback bằng snapshot vừa tạo.") }
+        .confirmationDialog("Khôi phục snapshot gần nhất?", isPresented: $confirmingRollback, titleVisibility: .visible) {
+            Button("Rollback", role: .destructive) { rollback() }
+            Button("Hủy", role: .cancel) {}
+        } message: { Text("Chỉ khôi phục nếu chọn đúng vùng đích đã dùng khi áp dụng patch.") }
+        .alert("Patch Engine", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("Đóng", role: .cancel) { message = nil }
+        } message: { Text(message ?? "") }
+    }
+
+    private func applyPatch() {
+        guard let manifestURL, let targetRoot else { message = "Không có vùng đích khả dụng."; return }
+        do {
+            let backup = try ATPatchEngine.apply(manifestURL: manifestURL, targetRoot: targetRoot,
+                                                 targetKind: targetKind, backupDirectory: backupDirectory)
+            lastBackup = backup.lastPathComponent
+            message = "Đã áp dụng patch thành công. Snapshot: \(backup.lastPathComponent)"
+        } catch {
+            message = "Patch thất bại; engine đã rollback các thay đổi có snapshot.\n\(error.localizedDescription)"
+        }
+    }
+
+    private func rollback() {
+        guard let targetRoot else { message = "Không có vùng đích khả dụng."; return }
+        do {
+            let name = try ATPatchEngine.rollbackLatest(in: backupDirectory, targetRoot: targetRoot, targetKind: targetKind)
+            message = "Đã rollback patch: \(name)"
+        } catch { message = error.localizedDescription }
+    }
+}
+
+
+// Adapted from YangJiiii/3105 ThreeOneOSFive/helpers/FileManagerService.swift.
+// Copyright and GPL-3.0 attribution are recorded in THIRD_PARTY_NOTICES.md.
+// The transfer implementation is limited to user-authorized Documents/App Group roots.
+private enum AT3105FileTransfer {
+    enum TransferError: LocalizedError {
+        case invalidName, missingSource, invalidDestination, symbolicLink, recursiveDestination, transferFailed
+        var errorDescription: String? {
+            switch self {
+            case .invalidName: return "Tên tệp không hợp lệ."
+            case .missingSource: return "Không tìm thấy tệp nguồn."
+            case .invalidDestination: return "Vùng đích không khả dụng."
+            case .symbolicLink: return "Không hỗ trợ symbolic link."
+            case .recursiveDestination: return "Không thể sao chép thư mục vào chính nó."
+            case .transferFailed: return "Không thể hoàn tất thao tác tệp."
+            }
+        }
+    }
+
+    static func validatedName(_ rawName: String) throws -> String {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw TransferError.invalidName
+        }
+        guard name.lengthOfBytes(using: .utf8) <= 255 else { throw TransferError.invalidName }
+        return name
+    }
+
+    static func transferItem(at sourceURL: URL, into destinationDirectory: URL, move: Bool) throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sourceURL.path) else { throw TransferError.missingSource }
+        var sourceValues = try sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard sourceValues.isSymbolicLink != true else { throw TransferError.symbolicLink }
+        let destinationValues = try destinationDirectory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard destinationValues.isDirectory == true, destinationValues.isSymbolicLink != true else {
+            throw TransferError.invalidDestination
+        }
+        try validateNoSymbolicLinks(in: sourceURL)
+        if sourceValues.isDirectory == true {
+            let sourcePath = sourceURL.standardizedFileURL.path + "/"
+            let destinationPath = destinationDirectory.standardizedFileURL.path + "/"
+            guard destinationDirectory.standardizedFileURL != sourceURL.standardizedFileURL,
+                  !destinationPath.hasPrefix(sourcePath) else { throw TransferError.recursiveDestination }
+        }
+
+        let requested = destinationDirectory.appendingPathComponent(sourceURL.lastPathComponent, isDirectory: sourceValues.isDirectory == true)
+        let destination = fm.fileExists(atPath: requested.path) ? uniqueDestination(for: requested, isDirectory: sourceValues.isDirectory == true) : requested
+        do {
+            if move {
+                do {
+                    try fm.moveItem(at: sourceURL, to: destination)
+                } catch {
+                    try copySafely(sourceURL, to: destination)
+                    try fm.removeItem(at: sourceURL)
+                }
+            } else {
+                try copySafely(sourceURL, to: destination)
+            }
+            return destination
+        } catch { throw TransferError.transferFailed }
+    }
+
+    private static func validateNoSymbolicLinks(in source: URL) throws {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDirectory) else {
+            throw TransferError.missingSource
+        }
+        let values = try source.resourceValues(forKeys: [.isSymbolicLinkKey])
+        guard values.isSymbolicLink != true else { throw TransferError.symbolicLink }
+        guard isDirectory.boolValue else { return }
+        guard let enumerator = FileManager.default.enumerator(at: source, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []) else {
+            throw TransferError.missingSource
+        }
+        while let item = enumerator.nextObject() as? URL {
+            let itemValues = try item.resourceValues(forKeys: [.isSymbolicLinkKey])
+            if itemValues.isSymbolicLink == true { throw TransferError.symbolicLink }
+        }
+    }
+
+    private static func uniqueDestination(for requested: URL, isDirectory: Bool) -> URL {
+        let fm = FileManager.default
+        let ext = isDirectory ? "" : requested.pathExtension
+        let base = ext.isEmpty ? requested.lastPathComponent : requested.deletingPathExtension().lastPathComponent
+        var index = 2
+        while true {
+            let name = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
+            let candidate = requested.deletingLastPathComponent().appendingPathComponent(name, isDirectory: isDirectory)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            index += 1
+        }
+    }
+
+    private static func copySafely(_ source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".atfm-copy-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: source, to: staging)
+        try fm.moveItem(at: staging, to: destination)
+    }
 }
