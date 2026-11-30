@@ -185,12 +185,6 @@ enum AT3105PatchWorkspace {
             try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try rule.replacementData.write(to: target, options: .atomic)
         }
-        let settings = root.appendingPathComponent("settings.json")
-        if !fileManager.fileExists(atPath: settings.path) {
-            let starter: [String: Any] = ["schemaVersion": 1, "fields": [[String: Any]]()]
-            let data = try JSONSerialization.data(withJSONObject: starter, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: settings, options: .atomic)
-        }
         try writeMarker(project, at: root)
         return root
     }
