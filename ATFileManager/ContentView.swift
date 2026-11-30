@@ -360,7 +360,7 @@ private func icon(for url: URL) -> String {
 }
 
 
-private struct DiscoveredAppGroup: Identifiable {
+struct DiscoveredAppGroup: Identifiable {
     let identifier: String
     let containerURL: URL
     var id: String { identifier }
