@@ -120,8 +120,8 @@ enum AT3105PatchWorkspace {
             throw AT3105PatchProjectError.invalidName
         }
         for identifier in project.allBundleIdentifiers {
-            let isApp = identifier.range(of: #"^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
-            let isGroup = identifier.hasPrefix("group.") && identifier.range(of: #"^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
+            let isApp = identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
+            let isGroup = identifier.hasPrefix("group.") && identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
             guard isApp || isGroup else { throw AT3105PatchProjectError.invalidIdentifier }
         }
         for item in project.directories { try validateRelativePath(item.relativePath) }
@@ -155,7 +155,7 @@ enum AT3105PatchWorkspace {
                 let values = try identifierURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 guard values.isDirectory == true, values.isSymbolicLink != true else { throw AT3105PatchProjectError.unsafePath }
                 let identifier = identifierURL.lastPathComponent
-                let valid = identifier.range(of: #"^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
+                let valid = identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
                 guard valid, (!isGroup || identifier.hasPrefix("group.")) else { throw AT3105PatchProjectError.invalidIdentifier }
                 bundleIDs.insert(identifier)
 
@@ -337,7 +337,11 @@ struct AT3105PatchProjectsView: View {
             }
             Section("Thư viện") {
                 if store.projects.isEmpty {
-                    ContentUnavailableView("Chưa có Patch Project", systemImage: "shippingbox", description: Text("Tạo project mới hoặc nhập package để bắt đầu."))
+                    VStack(spacing: 8) {
+                        Image(systemName: "shippingbox").font(.largeTitle).foregroundStyle(.secondary)
+                        Text("Chưa có Patch Project").font(.headline)
+                        Text("Tạo project mới hoặc nhập package để bắt đầu.").font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 24)
                 }
                 ForEach(store.projects) { project in
                     NavigationLink {
@@ -519,7 +523,11 @@ private struct AT3105WorkspaceFileEditor: View {
         NavigationStack {
             Group {
                 if url.hasDirectoryPath {
-                    ContentUnavailableView("Thư mục workspace", systemImage: "folder", description: Text(url.lastPathComponent))
+                    VStack(spacing: 8) {
+                        Image(systemName: "folder").font(.largeTitle).foregroundStyle(.secondary)
+                        Text("Thư mục workspace").font(.headline)
+                        Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity).padding()
                 } else {
                     TextEditor(text: $contents).font(.system(.body, design: .monospaced))
                 }
