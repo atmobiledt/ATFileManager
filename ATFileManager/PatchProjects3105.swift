@@ -568,17 +568,45 @@ struct AT3105PatchProjectsView: View {
                 Button { projectName = ""; projectBundleID = Bundle.main.bundleIdentifier ?? "com.atmobiledt.ATFileManager"; projectPassword = ""; creating = true } label: { Image(systemName: "plus") }
             }
         }
-        .alert("Tạo Patch Project", isPresented: $creating) {
-            TextField("Tên project", text: $projectName)
-            TextField("Bundle ID hoặc App Group", text: $projectBundleID)
-            SecureField("Mật khẩu package (tùy chọn)", text: $projectPassword)
-            Button("Hủy", role: .cancel) { projectPassword = "" }
-            Button("Tạo") { store.create(name: projectName, bundleID: projectBundleID, password: projectPassword.isEmpty ? nil : projectPassword); projectPassword = "" }
-        } message: { Text("Tạo workspace theo thư mục Bundle ID/App Group như 3105.") }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls): if let url = urls.first { store.importPackage(from: url) }
-            case .failure(let error): store.message = error.localizedDescription
+        .alert(
+            creating ? "Tạo Patch Project" : (store.needsImportPassword ? "Mật khẩu package .3105" : "Patch Projects"),
+            isPresented: Binding(
+                get: { creating || store.needsImportPassword || store.message != nil },
+                set: { shown in
+                    if !shown {
+                        creating = false
+                        store.needsImportPassword = false
+                        store.message = nil
+                    }
+                }
+            )
+        ) {
+            if creating {
+                TextField("Tên project", text: $projectName)
+                TextField("Bundle ID hoặc App Group", text: $projectBundleID)
+                SecureField("Mật khẩu package (tùy chọn)", text: $projectPassword)
+                Button("Hủy", role: .cancel) { projectPassword = "" }
+                Button("Tạo") {
+                    store.create(name: projectName, bundleID: projectBundleID, password: projectPassword.isEmpty ? nil : projectPassword)
+                    projectPassword = ""
+                }
+            } else if store.needsImportPassword {
+                SecureField("Mật khẩu", text: $importPassword)
+                Button("Hủy", role: .cancel) { importPassword = "" }
+                Button("Mở package") {
+                    store.importPackage(password: importPassword)
+                    importPassword = ""
+                }
+            } else {
+                Button("Đóng", role: .cancel) { store.message = nil }
+            }
+        } message: {
+            if creating {
+                Text("Tạo workspace theo thư mục Bundle ID/App Group như 3105.")
+            } else if store.needsImportPassword {
+                Text("Package này được bảo vệ bằng mật khẩu. Mật khẩu chỉ dùng để giải mã package.")
+            } else {
+                Text(store.message ?? "")
             }
         }
         .confirmationDialog("Xóa Patch Project này?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
@@ -595,14 +623,6 @@ struct AT3105PatchProjectsView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Đóng") { exportProject = nil; exportURL = nil } } }
             }
         }
-        .alert("Mật khẩu package .3105", isPresented: $store.needsImportPassword) {
-            SecureField("Mật khẩu", text: $importPassword)
-            Button("Hủy", role: .cancel) { importPassword = "" }
-            Button("Mở package") { store.importPackage(password: importPassword); importPassword = "" }
-        } message: { Text("Package này được bảo vệ bằng mật khẩu. Mật khẩu chỉ dùng để giải mã package.") }
-        .alert("Patch Projects", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
-            Button("Đóng", role: .cancel) { store.message = nil }
-        } message: { Text(store.message ?? "") }
     }
 
     private func prepareExport(_ project: AT3105PatchProject) {
