@@ -32,7 +32,38 @@ struct AT3105PatchProject: Codable, Identifiable, Hashable {
     var rules: [AT3105PatchRule] = []
 
     var allBundleIdentifiers: [String] {
-        Array(Set(bundleIdentifiers + directories.map(\.bundleID) + rules.map(\.bundleID))).sorted()
+        var seen = Set<String>()
+        return (bundleIdentifiers + directories.map(\.bundleID) + rules.map(\.bundleID)).filter { seen.insert($0).inserted }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, author, isPrivate, createdAt, updatedAt, bundleIdentifiers, directories, rules
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        author = try container.decodeIfPresent(String.self, forKey: .author) ?? ""
+        isPrivate = try container.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        bundleIdentifiers = try container.decodeIfPresent([String].self, forKey: .bundleIdentifiers) ?? []
+        directories = try container.decodeIfPresent([AT3105PatchDirectory].self, forKey: .directories) ?? []
+        rules = try container.decode([AT3105PatchRule].self, forKey: .rules)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(author, forKey: .author)
+        try container.encode(isPrivate, forKey: .isPrivate)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(bundleIdentifiers, forKey: .bundleIdentifiers)
+        try container.encode(directories, forKey: .directories)
+        try container.encode(rules, forKey: .rules)
     }
 }
 
