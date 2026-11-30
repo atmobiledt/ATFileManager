@@ -238,7 +238,7 @@ enum AT3105PatchWorkspace {
 
     static func decodePackage(_ data: Data, password: String? = nil) throws -> AT3105PatchProject {
         guard data.count <= maxPackageBytes else { throw AT3105PatchProjectError.invalidPackage }
-        if data.starts(with: Data("3105PATCH\\0".utf8)) {
+        if data.starts(with: Data("3105PATCH\0".utf8)) {
             return try AT3105CompatiblePackageCodec.decode(data, password: password).project
         }
         let decoder = JSONDecoder()
@@ -293,9 +293,9 @@ final class AT3105PatchProjectStore: ObservableObject {
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    func create(name: String) {
+    func create(name: String, bundleID: String) {
         do {
-            var project = AT3105PatchProject(name: name)
+            var project = AT3105PatchProject(name: name, bundleIdentifiers: [bundleID])
             try AT3105PatchWorkspace.validate(project)
             _ = try AT3105PatchWorkspace.createWorkspace(for: project)
             project.updatedAt = Date()
@@ -380,7 +380,7 @@ final class AT3105PatchProjectStore: ObservableObject {
         guard let libraryURL else { throw AT3105PatchProjectError.invalidPackage }
         try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
         let data = try AT3105PatchWorkspace.packageData(for: project)
-        try data.write(to: libraryURL.appendingPathComponent(project.id.uuidString + ".atpatch"), options: .atomic)
+        try data.write(to: libraryURL.appendingPathComponent(project.id.uuidString + ".3105"), options: .atomic)
         reload()
     }
 
